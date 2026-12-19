@@ -19,6 +19,8 @@ static char g_undo_path[MAX_PATH] = ".\\undo.hex";
 static char g_temp_path[MAX_PATH] = ".\\temp.000";
 static char g_hi_path[MAX_PATH]   = ".\\hi.t";
 
+#include "audio_engine.c"
+
 /* Real dplayx.dll function pointers (loaded lazily or at DllMain) */
 void *g_fn_ord1 = NULL; /* DirectPlayCreate */
 void *g_fn_ord2 = NULL; /* DirectPlayEnumerateA */
@@ -921,6 +923,12 @@ static void apply_dw1_patches(void) {
             }
         }
     }
+    /*
+     * Audio Engine Upgrade (Phase 1): 64-voice stereo mixer, WAV overrides,
+     * CRITICAL_SECTION thread safety, improved constant-power stereo panning,
+     * and Unit-Sound-Slot-6 copy-paste loader fix (@ 0x0043C12E).
+     */
+    audio_engine_init(g_ini_path);
 }
 
 BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
@@ -930,6 +938,7 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         init_ini_path();
         apply_dw1_patches();
     } else if (reason == DLL_PROCESS_DETACH) {
+        audio_engine_shutdown();
         if (g_real_dplayx) {
             FreeLibrary(g_real_dplayx);
             g_real_dplayx = NULL;
