@@ -56,8 +56,10 @@ Dieses Dokument protokolliert alle durch Reverse Engineering in `dw1.exe` (v1.31
 | **`[R4]`** | **Kritisch** | `0x00462D14` | Einzelelement-Einheiten (`U+0x05 == 1`: Helden, Magier, Geschütze, Monster) erhielten `flank=1` und `rear=1` → **+6 Treffer-/Schadensbonus aus jedem Winkel (selbst frontal!)**. | `FernkampfBugsBeheben` |
 | **`[RB1]`** | **Kritisch** | `0x00467122` | Kanonen-Splash übergab `(x, y)` statt `(nx, ny)` an `beschuss` → Ziel-Hex wurde **7×** getroffen (1× voll + 6× Splash) und **kein Nachbarfeld**! | `FernkampfBugsBeheben` |
 | **`[RB2]`** | **Hoch** | `0x00466B78`, `0x00467120` | Doppeltes `-1` im Mörser- und Kanonen-Splash (`Zentrum - 2` statt `Zentrum - 1`). | `FernkampfBugsBeheben` |
+| **`[RB3]`** | **Hoch** | `0x004669EC`, `0x00466FC8`, `0x0046722A`, `0x00467309` | Mörser und Kanone addierten `ranged_skill` (`U+0x10`) doppelt (zusätzlich zu `get_combat_skill(uid, 2)`) — inkl. Kanonen-Geländeschaden (`0x46722A`) und Durchschlag (`0x467309`). | `FernkampfBugsBeheben` |
 | **`[RB4b]`** | **Kritisch** | `0x00461ACB` | Gebündelte Unterstützer in Gruppenfeuer-Salven behielten `att_elems[i] > 0` und landeten **garantierte 1-HP-Auto-Treffer ohne Wurf**. | `FernkampfBugsBeheben` |
 | **`[RB5]`** | **Hoch** | `0x00462C6B` | Fernkampf-Flanken-Modulo `(0 + 6 - 5 - 2) % 6 == -1` verlor den `+2`-Flankenbonus (`add edx, 6` → `12`). | `FernkampfBugsBeheben` |
+| **`[RB6]`** | **Hoch** | `0x00465CA2` | Streu-Fernkampf (`ranged_type != 4, 7, 8`) verwarf den Rückgabewert (`hit_uid`) von `beschuss`, sodass `0x5F6530[25]` leer blieb (Kill-Credits, Moralprobe, Flucht, Haltung `'R'` und MP-Paket `0x20` waren toter Code). | `FernkampfBugsBeheben` |
 | **`[RB9]`** | **Hoch** | `0x004B0E92` | Wald-Sichtlinie (`terrain == 0x02`) lieferte bei Budget-Ablauf `0` fälschlich `1` (freie Sicht) statt `0` (blockiert) zurück. | `FernkampfBugsBeheben` |
 
 ---
@@ -69,7 +71,9 @@ Dieses Dokument protokolliert alle durch Reverse Engineering in `dw1.exe` (v1.31
 | **`[G1]`** | **Hoch** | `0x0046AF76` | Geschwindigkeitstrank addierte `bp * 48` in `uint8_t AP` (`D+0x03`) → Überlauf ab `bp >= 5` (konnte AP auf `0` wickeln!); korrigiert auf `ap = max(ap, 48)`. | `MagieUndTrankBugsBeheben` |
 | **`[G2]`** | Mittel | `0x0046B8A5`, `0x004A4C34` | Effekt `0x84d` zog `12` bzw. `18` ohne Unterlauf-Clamp von `uint8_t AP` ab → langsame Einheiten wickelten auf `238..255` AP! | `MagieUndTrankBugsBeheben` |
 | **`[S1]`** | Mittel | `0x00418745` | Zauber-Fehlschlag-Mana-Abzug hatte fehlende `else if` (doppelter Abzug bei Wurf `15..19`), toten unsigned `< 0`-Check und `> 20`-Lösch-Hack. | `MagieUndTrankBugsBeheben` |
+| **`[SM1]`** | **Kritisch** | `0x0041B43E..0x0041B812` (10×) | **Flammenwand (`0x85C`)** teilte sich die Richtungs-Variable `[ebp-0x13C]` mit dem Treffer-Dedup-Schleifenindex `0..6` → 2. Wand-Hex sprang in zufällige Richtung (bei `6` OOB-Read in `0x4F9768`); Richtung in eigenes `cf_fw_dir` ausgelagert. | `MagieUndTrankBugsBeheben` |
 | **`[SM2]`** | **Kritisch** | `0x0041C12A` | **Wahnsinn (`0x88D`)** würfelte `rand() % 7` statt `% 6` → Out-of-Bounds-Read in Hex-Nachbartabelle `0x4F9768` bei Richtung `6`. | `MagieUndTrankBugsBeheben` |
+| **`[SM6]`** | **Hoch** | `0x0041C52A` | **Unheiliges Leben (`0x897`)** setzte die HP hartcodiert auf `150` (`0x96`) statt `U[target].max_hp` (`U+0x1D`) und kopierte Flags / rief `place_element` (`0x4AF2C1`) mit `old_id` statt `dead_id` auf. | `MagieUndTrankBugsBeheben` |
 | **`[SM8]`** | **Hoch** | `0x0046BA18` | **`replace_item`** ohne `break` → verbrauchte bei doppelten Tränken/Items im Inventar alle Kopien gleichzeitig (außer Runden-Resets `0x97`/`0x13`/`0x15`). | `MagieUndTrankBugsBeheben` |
 | **`[SM9]`** | **Hoch** | `0x0046ADF0` | **Heiltrank (`0x35`)** überschrieb die HP *aller* Elemente mit `min(elem[0].hp + 2, max_hp)` (konnte gesunde Elemente verletzen); heilt nun jedes lebende Element individuell. | `MagieUndTrankBugsBeheben` |
 | **`[SM11]`** | Mittel | `0x00419CA1` | **Kleine Freunde (`0x862`)** überschrieb globale Flags `0x4F9764 = 0x02000000` statt `\|=` und löschte aktive Wettereffekte. | `MagieUndTrankBugsBeheben` |
@@ -103,7 +107,10 @@ Dieses Dokument protokolliert alle durch Reverse Engineering in `dw1.exe` (v1.31
 
 | ID | Schwere | VA in `dw1.exe` | Originalfehler (1997) | INI-Schalter |
 |---|---|---|---|---|
+| **`[AI1]`** | **Kritisch** | `0x00402E86..0x00404512` (39×) | **Root-Cause-Fix `cmds[15]`-Stack-Buffer-Overflow:** `copmi` reservierte nur 15 Slots auf dem Stack (`[ebp-0x168]`) ohne Längenprüfung in `was_soll_ich_tun`/`instans_2`/`microcode`. Umgeleitet auf statischen 256-Slot-Puffer (`0x1800` B), Limit-Check `0x0F` → `0x7F` (`127`). | `KIBugsBeheben` |
+| **`[AI2]`** | **Kritisch** | `0x00405858` | **`DO_UNIT_NEW`** inkrementierte `list_len` (`0x605510`) nicht und verschob/nullte `done`/`acted` (`0x605520`/`0x605380`) per Listen-Index statt `new_uid`. Korrigiert inkl. Bounds-Check (`< 991` / `< 200`). | `KIBugsBeheben` |
 | **`[AI3]`** | **Hoch** | `0x00407839`, `0x00407879` | `get_next_geg` las `target_uid` (`[ebp-0x48]`) statt `self_uid` (`[ebp+0x08]`) für den BP-Radius-Check → langsame KI jagte schnelle Kavallerie, schnelle KI unterschätzte eigene Reichweite. | `KIBugsBeheben` |
+| **`[AI5]`** | **Hoch** | `0x0049F5A9` | `pf_try_step` speicherte den Vorgänger-Anker `(x, y)` statt `(new_x, new_y)` (aus `0x4F9768`/`0x4F976A`) in `g_pf_best_x/y` (`0x572BE0`/`0x572BE4`). | `KIBugsBeheben` |
 | **`[AI7]`** | Mittel | `0x00405794`, `0x00405827`, `0x00405993` | `DO_C_UNIT`, `DO_UNIT_NEW` und `DO_C_UNIT_NEW` prüften `U+0x02` (`race`) statt `U+0x06` (`elem_count`) > 0 → tote Einheiten wurden als aktiv gewertet. | `KIBugsBeheben` |
 | **`[AI8]`** | Mittel | `0x004142E2` | `check_hex_ring_around_unit` prüfte `elem.dy != 0` statt `elem.dy & 1` → bei geradem `dy != 0` auf ungeraden Zeilen um 1 Hex verschobene Ring-Treffer. | `KIBugsBeheben` |
 
@@ -132,3 +139,13 @@ Dieses Dokument protokolliert alle durch Reverse Engineering in `dw1.exe` (v1.31
 | **`[SC11]`** | **Kritisch** | `0x004B8A4B` (3×) | Niederlagen-Bedingung `0x80` las `0x4F98B4` statt `0x4F98B8`. | `SzenarioScriptBugsBeheben` |
 | **`[SC12]`** | **Kritisch** | `0x004B8D80` (5×) | Sieg-Bedingung `0x200` las `0x4F9828` statt `0x4F9838` (Zielbereichs-Siegbedingung unbrauchbar). | `SzenarioScriptBugsBeheben` |
 | **`[SC13]`** | **Kritisch** | `0x004B8F60` (5×) | Niederlagen-Bedingung `0x200` las `0x4F98B0` statt `0x4F98C0`. | `SzenarioScriptBugsBeheben` |
+
+---
+
+## 11. Kapitel 07 – DirectPlay-Multiplayer & Savegame-Transfer (`combat_fixes.c`)
+
+| ID | Schwere | VA in `dw1.exe` | Originalfehler (1997) | INI-Schalter |
+|---|---|---|---|---|
+| **`[MP1]`** | **Kritisch** | `0x004BDB57` | `send_mp_packet` dereferenzierte `g_mp_last_pkt` (`0x4FC7B8`) im ACK-Resend-Pfad ohne NULL-Prüfung → Absturz bei leerem Puffer; springt bei `NULL` sauber in die Puffer-Allokation (`0x4BDBFC`). | `MultiplayerBugsBeheben` |
+| **`[MP8]`** | **Kritisch** | `0x004BD083` | Paket `0x32` Sub-Kommando `0x21` (`state=0`) hing den Netzwerk-Dateinamen ungeprüft per `strcat` an `DW_SAVEGAME_PATH` an (**Path Traversal & Stack-Buffer-Overflow**). Bereinigt auf Basename, lehnt `..`, Steuer-/Wildcard-Zeichen ab und erzwingt `MAX_PATH` (öffnet via `dw1.exe`-CRT `0x4CB530`). | `MultiplayerBugsBeheben` |
+| **`[MP13]`** | **Hoch** | `0x004BEBC5` | `mp_deferred_worker` (Job 7) sendete `state=2` (Abschluss/Schließen) nur bei `bytes_read < 256` → Dateien mit exaktem Vielfachen von 256 B (oder 0 B) hängten beim Empfänger mit offenem Handle. Sendet bei EOF und `state != 2` ein abschließendes 0-Byte-Paket (`state=2`). | `MultiplayerBugsBeheben` |

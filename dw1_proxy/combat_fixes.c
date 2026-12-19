@@ -331,6 +331,269 @@ __attribute__((naked)) static void cf_ai3_self_bp_hook2(void) {
     );
 }
 
+/*
+ * [AI1] Root-cause fix for copmi AICommand cmds[15] stack buffer overflow.
+ * Redirects cmds[] from [ebp-0x168] (15 slots) to a 256-slot static buffer (0x1800 B).
+ */
+static uint8_t cf_ai_cmds_buf[256 * 24];
+
+/*
+ * [SM1] Separate direction storage for Flammenwand (0x85C) arms so the hit-dedup loop
+ * counter in [ebp-0x13C] never clobbers the wall propagation direction.
+ */
+static int32_t cf_fw_dir = 0;
+
+/*
+ * [AI2] DO_UNIT_NEW @ 0x00405858: right-shift turn list 0x604BC0, increment list_len (0x605510),
+ * and clear done/acted arrays (0x605520 / 0x605380) indexed by new_uid instead of list index.
+ */
+void __cdecl cf_ai2_insert_unit_new(void) {
+    int32_t new_uid = *(volatile int32_t *)0x004F9F30u;
+    int16_t len     = *(volatile int16_t *)0x00605510u;
+    int16_t idx     = *(volatile int16_t *)0x006056B0u;
+    int16_t *list   = (int16_t *)0x00604BC0u;
+    int16_t *done   = (int16_t *)0x00605520u;
+    int16_t *acted  = (int16_t *)0x00605380u;
+
+    if (len < 0 || len >= 991 || idx < 0 || idx >= len) return;
+    for (int i = len - 1; i > idx; --i) {
+        list[i + 1] = list[i];
+    }
+    list[idx + 1] = (int16_t)new_uid;
+    *(volatile int16_t *)0x00605510u = (int16_t)(len + 1);
+    if (new_uid >= 0 && new_uid < 200) {
+        done[new_uid]  = 0;
+        acted[new_uid] = 0;
+    }
+}
+
+__attribute__((naked)) static void cf_ai2_unit_new_hook(void) {
+    __asm__ __volatile__(
+        "pushal\n\t"
+        "call _cf_ai2_insert_unit_new\n\t"
+        "popal\n\t"
+        "movl $0, -0x184(%%ebp)\n\t"
+        "pushl $0x00405952\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
+/*
+ * [AI5] pf_try_step @ 0x0049F5A9: saved old anchor (x, y) into g_pf_best_x/y (0x572BE0/E4)
+ * instead of stepped anchor (new_x, new_y) computed via 0x4F9768/0x4F976A.
+ */
+__attribute__((naked)) static void cf_ai5_best_xy_hook(void) {
+    __asm__ __volatile__(
+        "movl 0x10(%%ebp), %%eax\n\t"
+        "andl $1, %%eax\n\t"
+        "shll $4, %%eax\n\t"
+        "leal (%%eax,%%eax,2), %%eax\n\t"
+        "movl 0x14(%%ebp), %%ecx\n\t"
+        "movswl 0x004F9768(%%eax,%%ecx,4), %%eax\n\t"
+        "addl 0x0C(%%ebp), %%eax\n\t"
+        "movw %%ax, 0x00572BE0\n\t"
+        "movswl 0x004F976A(,%%ecx,4), %%eax\n\t"
+        "addl 0x10(%%ebp), %%eax\n\t"
+        "movw %%ax, 0x00572BE4\n\t"
+        "pushl $0x0049F5BB\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
+/*
+ * [SM6] Unheiliges Leben (0x897) @ 0x0041C52A..0x0041C583:
+ * Revived element got hardcoded HP 150 (0x96) instead of U[target].max_hp (U+0x1D),
+ * and flags copy + place_element (0x4AF2C1) operated on swapped-out old_id instead of dead_id.
+ */
+void __cdecl cf_sm6_revive_elem(int32_t target_uid, int32_t dead_elem_id) {
+    if (target_uid < 0 || target_uid >= 500 || dead_elem_id <= 0 || dead_elem_id >= 0x1000) return;
+    const uint8_t *u = (const uint8_t *)(0x0056C628u + (uint32_t)target_uid * 117u);
+    uint8_t max_hp = u[0x1D];
+    uint16_t elem0 = *(const uint16_t *)(u + 0x4D);
+    uint8_t *e_dead = (uint8_t *)(0x0054BCF8u + (uint32_t)dead_elem_id * 65u);
+    const uint8_t *e0 = (const uint8_t *)(0x0054BCF8u + (uint32_t)elem0 * 65u);
+    *(int16_t *)(e_dead + 0x17) = (int16_t)max_hp;
+    e_dead[0x04] = e0[0x04];
+    typedef void (__cdecl *place_elem_fn_t)(int32_t);
+    ((place_elem_fn_t)0x004AF2C1u)(dead_elem_id);
+}
+
+__attribute__((naked)) static void cf_sm6_revive_hook(void) {
+    __asm__ __volatile__(
+        "pushal\n\t"
+        "pushl -0x144(%%ebp)\n\t"
+        "pushl 0x005F0B44\n\t"
+        "call _cf_sm6_revive_elem\n\t"
+        "addl $8, %%esp\n\t"
+        "popal\n\t"
+        "pushl $0x0041C583\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
+/*
+ * [RB6] Scatter-ranged (ranged_type != 4, 7, 8) @ 0x00465CA2:
+ * Return value (hit_uid) of beschuss was discarded instead of stored in 0x5F6530[25],
+ * leaving kill-credit, morale check, rout, stance 'R' and MP packet 0x20 loop completely dead.
+ */
+void __cdecl cf_rb6_record_hit(int32_t hit_uid) {
+    if (hit_uid < 0) return;
+    int32_t *hits = (int32_t *)0x005F6530u;
+    for (int i = 0; i < 25; ++i) {
+        if (hits[i] == hit_uid) return;
+        if (hits[i] == -1) {
+            hits[i] = hit_uid;
+            return;
+        }
+    }
+}
+
+__attribute__((naked)) static void cf_rb6_record_hit_hook(void) {
+    __asm__ __volatile__(
+        "movl $0x0041DDB0, %%eax\n\t"
+        "call *%%eax\n\t"
+        "addl $16, %%esp\n\t"
+        "pushl %%eax\n\t"
+        "call _cf_rb6_record_hit\n\t"
+        "addl $4, %%esp\n\t"
+        "pushl $0x00465C66\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
+/*
+ * [MP1] send_mp_packet @ 0x004BDB57: NULL dereference of g_mp_last_pkt (0x004FC7B8)
+ * in the ACK resend loop. Jump to buffer-allocation path 0x004BDBFC when NULL.
+ */
+__attribute__((naked)) static void cf_mp1_nullcheck_hook(void) {
+    __asm__ __volatile__(
+        "movl 0x004FC7B8, %%eax\n\t"
+        "testl %%eax, %%eax\n\t"
+        "jz 1f\n\t"
+        "movl (%%eax), %%eax\n\t"
+        "pushl $0x004BDB5E\n\t"
+        "ret\n\t"
+        "1:\n\t"
+        "pushl $0x004BDBFC\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
+/*
+ * [MP8] Packet 0x32 sub-command 0x21 (state == 0) @ 0x004BD083:
+ * Sanitize network-supplied filename (basename only, reject "..", control & wildcard chars,
+ * enforce MAX_PATH) before opening via dw1.exe's own CRT fopen (0x004CB530).
+ */
+void *__cdecl cf_mp8_open_save(char *path_buf) {
+    const char *raw = (const char *)0x005F0A41u;
+    char safe_name[128];
+    size_t raw_len = 0;
+    while (raw_len < 255 && raw[raw_len] != '\0') raw_len++;
+
+    size_t start = 0;
+    for (size_t i = 0; i < raw_len; ++i) {
+        if (raw[i] == '\\' || raw[i] == '/' || raw[i] == ':') start = i + 1;
+    }
+
+    size_t out = 0;
+    for (size_t i = start; i < raw_len && out < sizeof(safe_name) - 1; ++i) {
+        unsigned char c = (unsigned char)raw[i];
+        if (c < 0x20 || c == '<' || c == '>' || c == '"' || c == '|' || c == '?' || c == '*') {
+            return NULL;
+        }
+        safe_name[out++] = (char)c;
+    }
+    safe_name[out] = '\0';
+
+    if (out == 0 ||
+        (out == 1 && safe_name[0] == '.') ||
+        (out == 2 && safe_name[0] == '.' && safe_name[1] == '.')) {
+        return NULL;
+    }
+    for (size_t i = 0; i + 1 < out; ++i) {
+        if (safe_name[i] == '.' && safe_name[i + 1] == '.') return NULL;
+    }
+
+    lstrcpyA((char *)0x005FA040u, safe_name);
+
+    typedef void (__cdecl *get_path_fn_t)(const char *, char *);
+    path_buf[0] = '\0';
+    ((get_path_fn_t)0x00451464u)((const char *)0x004FCD3Cu, path_buf);
+
+    size_t dir_len = (size_t)lstrlenA(path_buf);
+    if (dir_len + out >= MAX_PATH) return NULL;
+    if (dir_len > 0 && path_buf[dir_len - 1] != '\\' && path_buf[dir_len - 1] != '/') {
+        if (dir_len + 1 + out >= MAX_PATH) return NULL;
+        path_buf[dir_len++] = '\\';
+    }
+    lstrcpyA(path_buf + dir_len, safe_name);
+
+    typedef void *(__cdecl *dw1_fopen_fn_t)(const char *, const char *);
+    return ((dw1_fopen_fn_t)0x004CB530u)(path_buf, (const char *)0x004FCD50u);
+}
+
+__attribute__((naked)) static void cf_mp8_open_save_hook(void) {
+    __asm__ __volatile__(
+        "subl $4, %%esp\n\t"
+        "pushal\n\t"
+        "leal -0x210(%%ebp), %%eax\n\t"
+        "pushl %%eax\n\t"
+        "call _cf_mp8_open_save\n\t"
+        "addl $4, %%esp\n\t"
+        "movl %%eax, 32(%%esp)\n\t"
+        "popal\n\t"
+        "popl %%eax\n\t"
+        "movl %%eax, 0x004FC8D8\n\t"
+        "testl %%eax, %%eax\n\t"
+        "jz 1f\n\t"
+        "pushl $0x004BD0DE\n\t"
+        "ret\n\t"
+        "1:\n\t"
+        "movl $0, 0x004FC8D0\n\t"
+        "pushl $0x004BD206\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
+/*
+ * [MP13] mp_deferred_worker Job 7 @ 0x004BEBC5:
+ * If file size is an exact multiple of 256 bytes (or 0), state=2 (EOF close) was never sent.
+ * Send a 0-byte state=2 packet whenever fread hits EOF and packet state != 2.
+ */
+void __cdecl cf_mp13_send_eof_if_needed(void) {
+    volatile uint32_t *state = (volatile uint32_t *)0x005F0A35u;
+    if (*state != 2u) {
+        *(volatile uint8_t  *)0x005F0A28u = 0x32u;
+        *(volatile uint32_t *)0x005F0A2Du = 0x21u;
+        *(volatile uint32_t *)0x005F0A3Du = 0u;
+        *state = 2u;
+        typedef void (__cdecl *send_mp_fn_t)(void *, int32_t);
+        ((send_mp_fn_t)0x004BDA89u)((void *)0x005F0A28u, 0);
+    }
+}
+
+__attribute__((naked)) static void cf_mp13_eof_close_hook(void) {
+    __asm__ __volatile__(
+        "cmpl $0, -0x110(%%ebp)\n\t"
+        "jg 1f\n\t"
+        "pushal\n\t"
+        "call _cf_mp13_send_eof_if_needed\n\t"
+        "popal\n\t"
+        "pushl $0x004BEC4B\n\t"
+        "ret\n\t"
+        "1:\n\t"
+        "pushl $0x004BEBD2\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
 static void apply_dw1_combat_fixes(const char *ini_path) {
     /*
      * [M1] Broken SWAP macro in core melee resolver (0x00458B50): 20 no-op swaps in 7 blocks.
@@ -506,6 +769,19 @@ static void apply_dw1_combat_fixes(const char *ini_path) {
         static const uint8_t rb5_rep[3] = { 0x83, 0xC2, 0x0C };
         cf_patch_bytes(0x00462C6Bu, rb5_exp, rb5_rep, sizeof(rb5_exp));
 
+        /* [RB6] 0x00465CA2: record scatter-ranged beschuss hit_uid in 0x5F6530[25] */
+        static const uint8_t rb6_exp[8] = { 0xE8, 0x09, 0x81, 0xFB, 0xFF, 0x83, 0xC4, 0x10 };
+        cf_install_jmp(0x00465CA2u, rb6_exp, sizeof(rb6_exp), (uintptr_t)&cf_rb6_record_hit_hook);
+
+        /* [RB3] Eliminate double-added ranged_skill (U+0x10) in mortar & cannon */
+        static const uint8_t rb3_nop7[7] = { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 };
+        static const uint8_t rb3_mortar_exp[7] = { 0x8A, 0x94, 0xC0, 0x38, 0xC6, 0x56, 0x00 };
+        cf_patch_bytes(0x004669ECu, rb3_mortar_exp, rb3_nop7, sizeof(rb3_nop7));
+        static const uint8_t rb3_cannon_exp[7] = { 0x8A, 0x8C, 0xC0, 0x38, 0xC6, 0x56, 0x00 };
+        cf_patch_bytes(0x00466FC8u, rb3_cannon_exp, rb3_nop7, sizeof(rb3_nop7));
+        cf_patch_bytes(0x0046722Au, rb3_cannon_exp, rb3_nop7, sizeof(rb3_nop7));
+        cf_patch_bytes(0x00467309u, rb3_cannon_exp, rb3_nop7, sizeof(rb3_nop7));
+
         /* [RB9] 0x004B0E92: forest LOS budget==0 jumped to return 1 (clear) -> return 0 (blocked) */
         static const uint8_t rb9_exp[5] = { 0xE9, 0x14, 0x00, 0x00, 0x00 };
         static const uint8_t rb9_rep[5] = { 0x31, 0xC0, 0xEB, 0x1F, 0x90 }; /* xor eax,eax; jmp +0x1f (0x4b0eb5); nop */
@@ -565,10 +841,50 @@ static void apply_dw1_combat_fixes(const char *ini_path) {
         };
         cf_install_jmp(0x00418745u, s1_exp, sizeof(s1_exp), (uintptr_t)&cf_spell_fail_mana_hook);
 
+        /* [SM1] 0x0041B43E..0x0041B812: redirect Flammenwand direction to cf_fw_dir */
+        {
+            uint32_t fw_va = (uint32_t)(uintptr_t)&cf_fw_dir;
+            uint8_t fw_w_edx[6] = { 0x89, 0x15, (uint8_t)fw_va, (uint8_t)(fw_va >> 8), (uint8_t)(fw_va >> 16), (uint8_t)(fw_va >> 24) };
+            uint8_t fw_r_ecx[6] = { 0x8B, 0x0D, (uint8_t)fw_va, (uint8_t)(fw_va >> 8), (uint8_t)(fw_va >> 16), (uint8_t)(fw_va >> 24) };
+            uint8_t fw_r_eax[6] = { 0xA1, (uint8_t)fw_va, (uint8_t)(fw_va >> 8), (uint8_t)(fw_va >> 16), (uint8_t)(fw_va >> 24), 0x90 };
+            static const uint8_t fw_w_exp[6] = { 0x89, 0x95, 0xC4, 0xFE, 0xFF, 0xFF };
+            static const uint8_t fw_c_exp[6] = { 0x8B, 0x8D, 0xC4, 0xFE, 0xFF, 0xFF };
+            static const uint8_t fw_a_exp[6] = { 0x8B, 0x85, 0xC4, 0xFE, 0xFF, 0xFF };
+            if (cf_bytes_match((const uint8_t *)0x0041B43Eu, fw_w_exp, 6) &&
+                cf_bytes_match((const uint8_t *)0x0041B452u, fw_c_exp, 6) &&
+                cf_bytes_match((const uint8_t *)0x0041B46Cu, fw_a_exp, 6) &&
+                cf_bytes_match((const uint8_t *)0x0041B583u, fw_c_exp, 6) &&
+                cf_bytes_match((const uint8_t *)0x0041B597u, fw_a_exp, 6) &&
+                cf_bytes_match((const uint8_t *)0x0041B6B9u, fw_w_exp, 6) &&
+                cf_bytes_match((const uint8_t *)0x0041B6CDu, fw_c_exp, 6) &&
+                cf_bytes_match((const uint8_t *)0x0041B6E7u, fw_a_exp, 6) &&
+                cf_bytes_match((const uint8_t *)0x0041B7FEu, fw_c_exp, 6) &&
+                cf_bytes_match((const uint8_t *)0x0041B812u, fw_a_exp, 6)) {
+                cf_patch_bytes(0x0041B43Eu, fw_w_exp, fw_w_edx, 6);
+                cf_patch_bytes(0x0041B452u, fw_c_exp, fw_r_ecx, 6);
+                cf_patch_bytes(0x0041B46Cu, fw_a_exp, fw_r_eax, 6);
+                cf_patch_bytes(0x0041B583u, fw_c_exp, fw_r_ecx, 6);
+                cf_patch_bytes(0x0041B597u, fw_a_exp, fw_r_eax, 6);
+                cf_patch_bytes(0x0041B6B9u, fw_w_exp, fw_w_edx, 6);
+                cf_patch_bytes(0x0041B6CDu, fw_c_exp, fw_r_ecx, 6);
+                cf_patch_bytes(0x0041B6E7u, fw_a_exp, fw_r_eax, 6);
+                cf_patch_bytes(0x0041B7FEu, fw_c_exp, fw_r_ecx, 6);
+                cf_patch_bytes(0x0041B812u, fw_a_exp, fw_r_eax, 6);
+            }
+        }
+
         /* [SM2] 0x0041C12A: Wahnsinn (0x88D) rand() % 7 -> % 6 (fixes OOB hex direction 6) */
         static const uint8_t sm2_exp[5] = { 0xB9, 0x07, 0x00, 0x00, 0x00 };
         static const uint8_t sm2_rep[5] = { 0xB9, 0x06, 0x00, 0x00, 0x00 };
         cf_patch_bytes(0x0041C12Au, sm2_exp, sm2_rep, sizeof(sm2_exp));
+
+        /* [SM6] 0x0041C52A: Unheiliges Leben (0x897) max_hp + copy flags/place_element(dead_id) */
+        static const uint8_t sm6_exp[21] = {
+            0x8B, 0x85, 0xBC, 0xFE, 0xFF, 0xFF,
+            0x8B, 0xC8, 0xC1, 0xE0, 0x06,
+            0x66, 0xC7, 0x84, 0x08, 0x0F, 0xBD, 0x54, 0x00, 0x96, 0x00
+        };
+        cf_install_jmp(0x0041C52Au, sm6_exp, sizeof(sm6_exp), (uintptr_t)&cf_sm6_revive_hook);
 
         /* [SM8] 0x0046BA18: replace_item stops after first match (except turn-reset IDs) */
         static const uint8_t sm8_exp[9] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x04, 0x53, 0x56, 0x57 };
@@ -654,11 +970,107 @@ static void apply_dw1_combat_fixes(const char *ini_path) {
      *   [AI8] 0x004142E2: check_hex_ring_around_unit parity check test eax,eax -> test al,1
      */
     if (GetPrivateProfileIntA("Fehlerbehebungen", "KIBugsBeheben", 1, ini_path) != 0) {
+        /* [AI1] Root-cause cmds[15] stack overflow -> static 256-slot cf_ai_cmds_buf */
+        {
+            struct ai1_read_site { uintptr_t va; uint8_t is_cmp; uint8_t field_off; uint8_t imm8; };
+            static const struct ai1_read_site ai1_reads[35] = {
+                { 0x00403063u, 0, 0x14u, 0x00u }, { 0x00403081u, 0, 0x10u, 0x00u },
+                { 0x00403097u, 0, 0x14u, 0x00u }, { 0x004032FAu, 0, 0x04u, 0x00u },
+                { 0x0040330Bu, 0, 0x00u, 0x00u }, { 0x00403361u, 0, 0x04u, 0x00u },
+                { 0x00403372u, 0, 0x00u, 0x00u }, { 0x0040341Bu, 1, 0x14u, 0x02u },
+                { 0x00403533u, 0, 0x04u, 0x00u }, { 0x00403544u, 0, 0x00u, 0x00u },
+                { 0x004035E1u, 0, 0x04u, 0x00u }, { 0x004035F2u, 0, 0x00u, 0x00u },
+                { 0x0040363Au, 0, 0x08u, 0x00u }, { 0x00403814u, 0, 0x00u, 0x00u },
+                { 0x0040382Au, 0, 0x04u, 0x00u }, { 0x00403913u, 1, 0x14u, 0x01u },
+                { 0x0040392Au, 1, 0x14u, 0x0Fu }, { 0x004039BEu, 1, 0x14u, 0x01u },
+                { 0x004039D5u, 1, 0x14u, 0x0Fu }, { 0x00403A09u, 1, 0x14u, 0x0Fu },
+                { 0x00403AA3u, 0, 0x08u, 0x00u }, { 0x00404026u, 0, 0x0Cu, 0x00u },
+                { 0x00404037u, 0, 0x04u, 0x00u }, { 0x00404048u, 0, 0x00u, 0x00u },
+                { 0x00404315u, 0, 0x00u, 0x00u }, { 0x0040432Bu, 0, 0x04u, 0x00u },
+                { 0x004043D2u, 0, 0x0Cu, 0x00u }, { 0x004043E3u, 0, 0x04u, 0x00u },
+                { 0x004043F4u, 0, 0x00u, 0x00u }, { 0x00404419u, 0, 0x0Cu, 0x00u },
+                { 0x0040445Bu, 0, 0x04u, 0x00u }, { 0x0040446Cu, 0, 0x00u, 0x00u },
+                { 0x0040448Bu, 0, 0x0Cu, 0x00u }, { 0x004044CBu, 0, 0x0Cu, 0x00u },
+                { 0x00404512u, 0, 0x08u, 0x00u }
+            };
+            static const uint8_t ai1_sz_exp[5]  = { 0x68, 0x68, 0x01, 0x00, 0x00 };
+            static const uint8_t ai1_sz_rep[5]  = { 0x68, 0x00, 0x18, 0x00, 0x00 };
+            static const uint8_t ai1_lea_exp[6] = { 0x8D, 0x85, 0x98, 0xFE, 0xFF, 0xFF };
+            static const uint8_t ai1_lim_exp[7] = { 0x83, 0xBD, 0x7C, 0xFE, 0xFF, 0xFF, 0x0F };
+            static const uint8_t ai1_lim_rep[7] = { 0x83, 0xBD, 0x7C, 0xFE, 0xFF, 0xFF, 0x7F };
+
+            int ok = cf_bytes_match((const uint8_t *)0x00402E86u, ai1_sz_exp, 5)
+                  && cf_bytes_match((const uint8_t *)0x00402E8Du, ai1_lea_exp, 6)
+                  && cf_bytes_match((const uint8_t *)0x00402EA3u, ai1_lea_exp, 6)
+                  && cf_bytes_match((const uint8_t *)0x00402EC2u, ai1_lim_exp, 7);
+            for (int i = 0; ok && i < 35; ++i) {
+                int32_t disp = (int32_t)ai1_reads[i].field_off - 0x168;
+                uint32_t du = (uint32_t)disp;
+                uint8_t exp[8];
+                exp[0] = ai1_reads[i].is_cmp ? 0x83 : 0x8B;
+                exp[1] = ai1_reads[i].is_cmp ? 0xBC : 0x84;
+                exp[2] = 0xC5;
+                exp[3] = (uint8_t)(du & 0xFF);
+                exp[4] = (uint8_t)((du >> 8) & 0xFF);
+                exp[5] = (uint8_t)((du >> 16) & 0xFF);
+                exp[6] = (uint8_t)((du >> 24) & 0xFF);
+                exp[7] = ai1_reads[i].imm8;
+                ok = cf_bytes_match((const uint8_t *)ai1_reads[i].va, exp, ai1_reads[i].is_cmp ? 8u : 7u);
+            }
+            if (ok) {
+                uint32_t base_va = (uint32_t)(uintptr_t)cf_ai_cmds_buf;
+                uint8_t lea_rep[6] = {
+                    0xB8,
+                    (uint8_t)(base_va & 0xFF), (uint8_t)((base_va >> 8) & 0xFF),
+                    (uint8_t)((base_va >> 16) & 0xFF), (uint8_t)((base_va >> 24) & 0xFF),
+                    0x90
+                };
+                cf_patch_bytes(0x00402E86u, ai1_sz_exp, ai1_sz_rep, 5);
+                cf_patch_bytes(0x00402E8Du, ai1_lea_exp, lea_rep, 6);
+                cf_patch_bytes(0x00402EA3u, ai1_lea_exp, lea_rep, 6);
+                cf_patch_bytes(0x00402EC2u, ai1_lim_exp, ai1_lim_rep, 7);
+                for (int i = 0; i < 35; ++i) {
+                    int32_t disp = (int32_t)ai1_reads[i].field_off - 0x168;
+                    uint32_t du = (uint32_t)disp;
+                    uint32_t addr_va = base_va + ai1_reads[i].field_off;
+                    uint8_t exp[8], rep[8];
+                    exp[0] = ai1_reads[i].is_cmp ? 0x83 : 0x8B;
+                    exp[1] = ai1_reads[i].is_cmp ? 0xBC : 0x84;
+                    exp[2] = 0xC5;
+                    exp[3] = (uint8_t)(du & 0xFF);
+                    exp[4] = (uint8_t)((du >> 8) & 0xFF);
+                    exp[5] = (uint8_t)((du >> 16) & 0xFF);
+                    exp[6] = (uint8_t)((du >> 24) & 0xFF);
+                    exp[7] = ai1_reads[i].imm8;
+                    rep[0] = exp[0];
+                    rep[1] = ai1_reads[i].is_cmp ? 0x3C : 0x04;
+                    rep[2] = 0xC5;
+                    rep[3] = (uint8_t)(addr_va & 0xFF);
+                    rep[4] = (uint8_t)((addr_va >> 8) & 0xFF);
+                    rep[5] = (uint8_t)((addr_va >> 16) & 0xFF);
+                    rep[6] = (uint8_t)((addr_va >> 24) & 0xFF);
+                    rep[7] = ai1_reads[i].imm8;
+                    cf_patch_bytes(ai1_reads[i].va, exp, rep, ai1_reads[i].is_cmp ? 8u : 7u);
+                }
+            }
+        }
+
+        /* [AI2] 0x00405858: DO_UNIT_NEW turn-list len++ & done/acted indexed by new_uid */
+        static const uint8_t ai2_exp[7] = { 0x0F, 0xBF, 0x05, 0x10, 0x55, 0x60, 0x00 };
+        cf_install_jmp(0x00405858u, ai2_exp, sizeof(ai2_exp), (uintptr_t)&cf_ai2_unit_new_hook);
+
         /* [AI3] */
         static const uint8_t ai3a_exp[5] = { 0x8B, 0x45, 0xB8, 0x8B, 0xC8 }; /* mov eax,[ebp-0x48]; mov ecx,eax */
         static const uint8_t ai3b_exp[5] = { 0x8B, 0x45, 0xB8, 0x8B, 0xD0 }; /* mov eax,[ebp-0x48]; mov edx,eax */
         cf_install_jmp(0x00407839u, ai3a_exp, sizeof(ai3a_exp), (uintptr_t)&cf_ai3_self_bp_hook1);
         cf_install_jmp(0x00407879u, ai3b_exp, sizeof(ai3b_exp), (uintptr_t)&cf_ai3_self_bp_hook2);
+
+        /* [AI5] 0x0049F5A9: pf_try_step stores stepped anchor (new_x, new_y) in g_pf_best_x/y */
+        static const uint8_t ai5_exp[18] = {
+            0x8B, 0x45, 0x0C, 0x66, 0xA3, 0xE0, 0x2B, 0x57, 0x00,
+            0x8B, 0x45, 0x10, 0x66, 0xA3, 0xE4, 0x2B, 0x57, 0x00
+        };
+        cf_install_jmp(0x0049F5A9u, ai5_exp, sizeof(ai5_exp), (uintptr_t)&cf_ai5_best_xy_hook);
 
         /* [AI7] */
         static const uint8_t ai7_exp[7] = { 0x8A, 0x8C, 0xC0, 0x2A, 0xC6, 0x56, 0x00 };
@@ -770,5 +1182,28 @@ static void apply_dw1_combat_fixes(const char *ini_path) {
         static const uint8_t sc13b_rep[7] = { 0x8B, 0x04, 0xC5, 0xC0, 0x98, 0x4F, 0x00 };
         static const uintptr_t sc13b_addrs[4] = { 0x004B8F74u, 0x004B8F8Cu, 0x004B8FA7u, 0x004B8FC2u };
         for (int i = 0; i < 4; ++i) cf_patch_bytes(sc13b_addrs[i], sc13b_exp, sc13b_rep, sizeof(sc13b_exp));
+    }
+
+    /*
+     * [MP1, MP8, MP13] Chapter 07 DirectPlay Multiplayer & Savegame-Transfer fixes:
+     *   [MP1]  0x004BDB57: NULL-check g_mp_last_pkt (0x4FC7B8) before resend deref
+     *   [MP8]  0x004BD083: sanitize network filename (path traversal & overflow) in 0x32/0x21
+     *   [MP13] 0x004BEBC5: send final state=2 (chunk_len=0) packet when file size % 256 == 0
+     */
+    if (GetPrivateProfileIntA("Fehlerbehebungen", "MultiplayerBugsBeheben", 1, ini_path) != 0) {
+        /* [MP1] */
+        static const uint8_t mp1_exp[7] = { 0xA1, 0xB8, 0xC7, 0x4F, 0x00, 0x8B, 0x00 };
+        cf_install_jmp(0x004BDB57u, mp1_exp, sizeof(mp1_exp), (uintptr_t)&cf_mp1_nullcheck_hook);
+
+        /* [MP8] */
+        static const uint8_t mp8_exp[8] = { 0xB8, 0x28, 0x0A, 0x5F, 0x00, 0x83, 0xC0, 0x19 };
+        cf_install_jmp(0x004BD083u, mp8_exp, sizeof(mp8_exp), (uintptr_t)&cf_mp8_open_save_hook);
+
+        /* [MP13] */
+        static const uint8_t mp13_exp[13] = {
+            0x83, 0xBD, 0xF0, 0xFE, 0xFF, 0xFF, 0x00,
+            0x0F, 0x8E, 0x79, 0x00, 0x00, 0x00
+        };
+        cf_install_jmp(0x004BEBC5u, mp13_exp, sizeof(mp13_exp), (uintptr_t)&cf_mp13_eof_close_hook);
     }
 }
