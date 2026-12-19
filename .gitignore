@@ -1,0 +1,43 @@
+# Eigenständiges Godot-4-Spielprojekt & lokale Agent-Regeln (getrennt vom Patch-Repo)
+godot_prototype/
+.agents/
+
+# Lokale Notizen & private Pfade (nicht veröffentlichen!)
+DW1_HANDOFF.md
+HANDOFF_PROXMOX.md
+re_input/
+
+# Kompilierte Binaries & Build-Artefakte
+*.dll
+*.exe
+*.o
+*.obj
+*.lib
+*.exp
+*.pdb
+*.log
+*.bak
+*_backup*
+
+# Original-Spieldateien & Spielstände (Urheberrecht!)
+*.DAT
+*.KEY
+*.ADP
+*.FAD
+*.SMK
+*.SAV
+*.KAM
+*.KPD
+*.SNG
+*.HEX
+*.SCR
+*.CFG
+Savegame/
+hex_lib/
+kam_lib/
+ISO_LIB/
+Movies/
+Music/
+level/
+Script/
+Shaders/
