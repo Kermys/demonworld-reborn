@@ -8,6 +8,9 @@ HANDOFF_PROXMOX.md
 re_input/
 
 # Kompilierte Binaries & Build-Artefakte
+dw1_proxy/dplayx.dll
+kampagne_proxy/smackw32.dll
+kampagne_proxy/*.log
 *.dll
 *.exe
 *.o
