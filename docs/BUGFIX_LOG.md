@@ -205,3 +205,32 @@ Dieses Dokument protokolliert alle durch Reverse Engineering in `dw1.exe` (v1.31
 | **`[L8]`** | Mittel | `0x807A` | **Ungeprüfte `ReadFile`-Ziele & `HeapAlloc`-Größe in `load_gam` Chunk 9:** Prüft Slot-7-Allokationsgröße (`<= 16 MB`) und `ptrs[slot] != NULL` vor `ReadFile` (überspringt ungültige Slots per `SetFilePointer`). *(Alte Pointer in Chunks 3/5/9 werden bewusst nicht per `HeapFree` freigegeben, da der Host-Prozess `dw1.exe` Eigentümer ist — Double-Free-Risiko.)* | `LoadGamNullChecksAktiv` |
 | **`[L9]`** | Mittel | `0x8CE8` | **4-Byte-Syscall-Schleife in `save_gam` Chunk 8 (`"C2EINHEIT"`):** Ersetzt durch 64-KB-Kopierpuffer (`HeapAlloc` mit 4-KB-Stack-Fallback) inkl. Fehlerprüfung. | `SaveGamFastCopyAktiv` |
 | **`[L10]`** | Niedrig | `0x13D4` | **`load_kampa` Chunk 6 ohne `HeapAlloc`-NULL-Check:** Überspringt `ReadFile` bei `eax == NULL` und setzt `*ext_ptr = NULL`, `*ext_len = 0`. | `LoadKampaNullCheckAktiv` |
+
+---
+
+## 14. `Isog.exe` (`lsdll_proxy/lsdll.dll`)
+
+> **Aktivierung & Schutz:** Sobald `lsdll_proxy/lsdll.dll` innerhalb von **`Isog.exe` (v1.31)** geladen wird (`GetModuleHandleA(NULL) == 0x00400000`, `SizeOfImage >= 0x001FE000`, exakte 16-Byte-`WinMain`-Signatur @ `0x0041ABD6` sowie `FreeLibrary`-Call @ `0x0040A235`), pinnt sich die DLL dauerhaft im Prozess (`GetModuleHandleExA(PIN | FROM_ADDRESS)` mit `LoadLibraryA`-Fallback gegen das `FreeLibrary(hLib)` bei `0x0040A235` / **`[I13]`**), setzt einen Patch-Once-Guard und wendet die `[Isog]`-Fixes genau einmal an. `dw1.exe` und `Kampagne.exe` bleiben vollständig unberührt. Optionale Schalter stehen unter `[Isog]` in `dw1_cheats.ini` (alle standardmäßig `1` = aktiv).
+
+### Behobene Bugs (`[I1]`, `[I6..I10]`, `[I12]`, `[I14]`, `[I15a]`)
+
+| ID | Schwere | VA in `Isog.exe` | Originalfehler (1997) & Fix | INI-Schalter |
+|---|---|---|---|---|
+| **`[I1]`** | **Hoch** | `0x0040A572` | **`strrchr`-NULL-Dereferenz bei `temp.iso`:** `inc eax; strcpy(eax, "temp.iso")` stürzte ohne Backslash im Pfad ab (`0xC0000005` @ `0x1`). Prüft `eax == NULL` und schreibt in diesem Fall an den Pufferanfang `[ebp-0xDE0]`. | `TempIsoPfadBeheben` |
+| **`[I6]`** | **Kritisch** | `0x0040DD7D`, `0x0040DE18` | **Kaputte Kampf- & Schadensformel:** (a) Las die Kampfstärke (`(+0x1D<<8)\|0x3E`, tatsächlich `max_hp` lt. `0x40701F`/`0x4254F6`) vom **Verteidiger** (`[ebp-0x18]`) statt vom Angreifer (`[ebp-0x14]`) → Zombies trafen Helden mit 250 Basisstärke, Helden trafen Zombies mit 30; `Dar Kilmor` (`E12#0`) hatte `0`. Liest nun `atk_unit` und fällt bei `0` auf `Waffe` (`(+0x09<<8)\|0x42`) zurück. (b) Rüstungsverschleiß lief auch bei Fehlschlägen; Fehlschlagzweig (`0x40DE18`) springt nun direkt nach `0x40DEDA`. | `KampfFormelBeheben` |
+| **`[I7]`** | **Kritisch** | `0x0040E197` | **Ungeprüfter `.data`-Buffer-Overflow in `kill_element`:** `memset(0x50A3C8 + (slot << 14), 0, 0x4000)` prüfte `slot` nicht; ab Slot `13` wurden `EXT_DESC` (`0x541550`) und `hHeap` (`0x541CA0`) überschrieben. Begrenzt auf `slot < 13`. | `KillElementBoundsBeheben` |
+| **`[I8]`** | **Hoch** | `0x00409AF1` | **Ungeprüfte `HeapAlloc`-Pointer in `lsdll_dispatch`:** `0x450814` und `0x450870` wurden ohne NULL-Check an `memset` übergeben. Überspringt die Initialisierung sicher bei `NULL` oder `count <= 0` *(ab dem 2. `lsdll_dispatch`-Aufruf)*. | `HeapAllocNullCheckBeheben` |
+| **`[I9]`** | **Hoch** | `0x00409BE4` | **1-Byte-Stack-Underread bei leerem `DW_BIN_PATH`:** Las `[ebp + strlen(path) - 0x111]` ohne `len > 0`-Prüfung. Springt bei `len == 0` direkt zu `"lsdll.dll"` (`0x409C09`) *(ab dem 2. `lsdll_dispatch`-Aufruf)*. | `BinPathUnderreadBeheben` |
+| **`[I10]`** | **Hoch** | `0x0040AAD3` | **Fehlender `(x, y)`-Bounds-Check in `recursive_ap_floodfill`:** Prüft `0 <= x < map_w` (`0x50A330`) und `0 <= y < map_h` (`0x50A334`) vor Zugriff auf `GroundTile[]`. | `PathfindingBoundsBeheben` |
+| **`[I12]`** | Mittel | `0x00403C32` | **Division-by-Zero in `sample_cdf_table`:** Gibt bei `*(0x44E368) <= 1` sofort `1` zurück (erhält `eax` = `rand()` auf dem Normalpfad). | `CdfDivZeroBeheben` |
+| **`[I13]`** | Mittel | `0x0040A235` | **`FreeLibrary(hLib)` nach jedem `lsdll_dispatch`-Aufruf:** Gelöst durch dauerhaftes Modul-Pinning (`GET_MODULE_HANDLE_EX_FLAG_PIN`) und Patch-Once-Guard in `isog_fixes.c`. | *(immer aktiv)* |
+| **`[I14]`** | Mittel | `0x00401671` | **Ungeprüfter Mixer-Kanal in `play_sound_channel`:** Begrenzt Kanalindex per `cmpl $20; jae` auf `0..19` (fängt negative und `>= 20`-Indizes ab). | `MixerKanalBoundsBeheben` |
+| **`[I15a]`** | Niedrig | `0x0041836A` | **CD-1-Prompt (`kampa.dat`) beim Beenden:** Überspringt `call 0x41F490` per `nop × 5`. | `KeinCDCheck` |
+
+### Bewusst übersprungene / konservative Einträge
+
+- **`[I6]` `5/11`-Trefferchance:** `Geschick` (`+0x14`) und `Wahrscheinlichkeit` (`+0x3F`) werden in keinem Kampfpfad von `Isog.exe` gelesen (nur HUD @ `0x41C277`/`0x41C296`); eine kombinierte Formel wäre spekulativ und bleibt daher unverändert.
+- **`[I8]` Script-Loader (`0x00409866`):** Wird ausschließlich von `0x0040540B` (Schritt 7 in `WinMain`) vor dem ersten Laden von `lsdll.dll` (`0x0041ADF7`) aufgerufen.
+- **`[I10]` `cost >= ap_left` (`0x0040ABEA`):** `GroundTile+0x03 == 0` dient zugleich als „unbesucht/unerreichbar"-Sentinel (u. a. in `move_unit_along_path` @ `0x0040B583`); ein isolierter Wechsel auf `cost > ap_left` wäre ohne separates Visited-Flag fehlerhaft.
+- **`[I15d]` `0x888`-`dur--`-Quirk (`0x00426881`):** Identischer Sonderfall wie in `dw1.exe` (*Melghurs Rache*); bleibt konservativ unverändert.
+- **`[I3]` / `[I4]` / `[I5a]` / `[I11]` / `[I14]`-`22050 Hz`:** Laufen vor dem ersten Laden von `lsdll.dll` (`0x0041ADF7`).

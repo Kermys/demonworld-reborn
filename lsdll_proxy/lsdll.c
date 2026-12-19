@@ -119,6 +119,7 @@ static int load_orig_lsdll(HINSTANCE hinst) {
 }
 
 #include "lsdll_fixes.c"
+#include "isog_fixes.c"
 
 /* Stack- and register-preserving forwarding thunks for unmodified exports */
 #define MAKE_THUNK(name) \
@@ -197,6 +198,7 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         }
         lp_log("lsdll.dll Proxy geladen - wende lsdll_orig.dll Patches an.");
         apply_lsdll_fixes(g_hOrig, g_ini_path);
+        apply_isog_fixes(hinst, g_ini_path);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (reserved == NULL) {
             /* Dynamic FreeLibrary: restore patched bytes cleanly before unloading */
