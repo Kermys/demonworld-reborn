@@ -1,0 +1,11 @@
+LIBRARY lsdll
+EXPORTS
+    fin_load     = proxy_fin_load     @1
+    load_add_ein = proxy_load_add_ein @2
+    load_ein     = proxy_load_ein     @3
+    load_einheit = proxy_load_einheit @4
+    load_gam     = proxy_load_gam     @5
+    load_kampa   = proxy_load_kampa   @6
+    save_ein     = proxy_save_ein     @7
+    save_gam     = proxy_save_gam     @8
+    save_kampa   = proxy_save_kampa   @9

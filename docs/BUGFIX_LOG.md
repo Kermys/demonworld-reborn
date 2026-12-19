@@ -184,3 +184,24 @@ Dieses Dokument protokolliert alle durch Reverse Engineering in `dw1.exe` (v1.31
 
 - **`[K5]` (`compact_items` @ `0x0042E7A4..0x0042E866`):** False Positive — die Schleife `0x0042E83D..0x0042E858` nullt alle Rest-Slots `items[j..99]` bereits korrekt.
 - **`[K10]`-Teil `EnumDisplaySettingsA` (`0x00438F62`) & `GOTO TAG 133a`:** Ersteres ist bereits in der vorliegenden und Backup-Binary auf `mov eax, 1; ret` gepatcht; letzteres ist ein Tippfehler in der externen Datendatei `Script\kampagne.scr`.
+
+---
+
+## 13. `lsdll.dll` (`lsdll_proxy/lsdll.dll`)
+
+> **Installation:** Originale `lsdll.dll` im Spielordner in **`lsdll_orig.dll`** umbenennen und anschließend die Proxy-DLL **`lsdll_proxy/lsdll.dll`** neben `dw1.exe` / `Kampagne.exe` / `Isog.exe` ablegen. Fehlt `lsdll_orig.dll`, erscheint beim Start eine deutsche Fehlermeldung (`DllMain` liefert `FALSE`).  
+> Alle 9 `__cdecl`-Exporte (`Ordinal Base 1`, `#1..#9`: `fin_load`, `load_add_ein`, `load_ein`, `load_einheit`, `load_gam`, `load_kampa`, `save_ein`, `save_gam`, `save_kampa`) werden exakt durchgereicht. Alle Patch-Adressen werden **relokationssicher** relativ zur Laufzeit-Basisadresse (`g_orig_base + RVA`) berechnet; bei dynamischem `FreeLibrary` (`reserved == NULL`) werden sämtliche Original-Bytes vor dem Entladen sauber zurückgesetzt. Optionale Schalter stehen unter `[LSDLL]` in `dw1_cheats.ini` (alle Fehlerbehebungen standardmäßig `1` = aktiv, `LogAktiv=0`).
+
+### Behobene Bugs (`[L1..L10]`)
+
+| ID | Schwere | RVA in `lsdll_orig.dll` | Originalfehler (1998) & Fix | INI-Schalter |
+|---|---|---|---|---|
+| **`[L1]`** | **Kritisch** | `0x8F6D`, 14 Refs in `0x8F86..0x92B9` | **Stack-Buffer-Overflow in `load_einheit`:** Lokales `KeyEntry[500]` fasste nur 500 Einträge, obwohl `EIN.KEY`/`E12.KEY` 750 Slots besitzen. Alle 14 Zugriffe auf einen statischen 1.024-Slot-Puffer (`44.032 B`) umgeleitet und Schleife zusätzlich bei `1024` gedeckelt. | `EinheitKeyOverflowBeheben` |
+| **`[L2]`** | **Hoch** | `0x9CB0` | **Handle-Leak & Double-Close in `load_einheit`:** Fehlerpfad prüfte `hDat` (`[ebp-0x0C]`), übergab aber fälschlich `hKey` (`[ebp-0x48]`) an `CloseHandle`. Ein-Byte-Fix (`0xB8 → 0xF4`). | `EinheitHandleLeakBeheben` |
+| **`[L3]` / `[L4]`** | **Hoch** | `0x54AA`, `0x54D2`, `0xBA17`, `0xBDBD` | **1-MB-Limit, `C:\`-Temp-Pfade, Leaks & Datenverlust in `zip_file`/`unzip_file`:** Ersetzt durch dynamische `HeapAlloc`-Puffer (über `lsdll_orig.dll`-IAT aufgelöstes `zlib.dll!#2/#26`, kein 1-MB-Limit), eindeutige `%TEMP%`-Dateien pro PID/Sequenz (in `load_gam` ohne den Aufrufer-Puffer zu mutieren und unter Erhalt von `[ebp-0x19C]` für Chunk 8 `savegame.000`!), sauberes Cleanup in allen Fehlerpfaden sowie atomares Schreiben per `MoveFileExA` in `zip_file`. | `ZipUndTempPfadeBeheben` |
+| **`[L5]`** | **Hoch** | `0xB911` + Export-Wrapper `#4` | **OOB-Read / fehlendes NUL in `normalize_upper_strip_quotes`:** Prüfte `s[dst] != '\0'` statt `s[src] != '\0'` ohne abschließendes `'\0'`. Vollständig ersetzt (`CharUpperA`, `s[src] != '\0'`, NUL-Terminierung); `load_einheit`-Wrapper übergibt eine lokale Kopie, sodass der Aufrufer-String unverändert bleibt. | `NormalizeStringBeheben` |
+| **`[L6]`** | Mittel | `0x9565` | **Off-by-One in `load_einheit`:** Erlaubte `name_len <= 0x50` (80) und überschrieb damit `UnitMod+0x50`. Grenze auf `0x4F` (79) reduziert. | `EinheitNameOffByOneBeheben` |
+| **`[L7]`** | Mittel | `0x5068`, `0x5324` | **Hardcodiertes `"c:\dwtemp.tmp"` & destruktives `MoveFileA` in `save_ein`:** Legt die Temp-Datei im selben Verzeichnis wie die Zieldatei (Fallback `%TEMP%`) an und ersetzt die Zieldatei atomar per `MoveFileExA` (mit Fehlerbereinigung und korrekter Rückgabe `0` bei Fehlschlag). Relokationssichere Prüfung des `mov eax, imm32`-Operanden gegen `g_orig_base + 0x2AB2C`. | `SaveEinTempPfadBeheben` |
+| **`[L8]`** | Mittel | `0x807A` | **Ungeprüfte `ReadFile`-Ziele & `HeapAlloc`-Größe in `load_gam` Chunk 9:** Prüft Slot-7-Allokationsgröße (`<= 16 MB`) und `ptrs[slot] != NULL` vor `ReadFile` (überspringt ungültige Slots per `SetFilePointer`). *(Alte Pointer in Chunks 3/5/9 werden bewusst nicht per `HeapFree` freigegeben, da der Host-Prozess `dw1.exe` Eigentümer ist — Double-Free-Risiko.)* | `LoadGamNullChecksAktiv` |
+| **`[L9]`** | Mittel | `0x8CE8` | **4-Byte-Syscall-Schleife in `save_gam` Chunk 8 (`"C2EINHEIT"`):** Ersetzt durch 64-KB-Kopierpuffer (`HeapAlloc` mit 4-KB-Stack-Fallback) inkl. Fehlerprüfung. | `SaveGamFastCopyAktiv` |
+| **`[L10]`** | Niedrig | `0x13D4` | **`load_kampa` Chunk 6 ohne `HeapAlloc`-NULL-Check:** Überspringt `ReadFile` bei `eax == NULL` und setzt `*ext_ptr = NULL`, `*ext_len = 0`. | `LoadKampaNullCheckAktiv` |

@@ -11,6 +11,8 @@ re_input/
 dw1_proxy/dplayx.dll
 kampagne_proxy/smackw32.dll
 kampagne_proxy/*.log
+lsdll_proxy/lsdll.dll
+lsdll_proxy/*.log
 *.dll
 *.exe
 *.o
