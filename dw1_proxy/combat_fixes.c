@@ -204,6 +204,59 @@ __attribute__((naked)) static void cf_ranged_supporter_clear_hook(void) {
     );
 }
 
+/*
+ * [SM8] replace_item @ 0x0046BA18 (cdecl): original lacked break/return so using one potion
+ * consumed all duplicate copies in D[uid].items[0..4]. Keep replace-all only for turn resets.
+ */
+static int32_t __cdecl cf_hook_replace_item(int32_t uid, int32_t old_id, int32_t new_id) {
+    if (uid < 0 || uid >= 500) return 0;
+    uint8_t *items = (uint8_t *)(0x005CD5E4u + (uint32_t)uid * 45u);
+    int replace_all = (old_id == 0x97 || old_id == 0x13 || old_id == 0x15);
+    for (int i = 0; i < 5; ++i) {
+        if ((int32_t)items[i] == old_id) {
+            items[i] = (uint8_t)new_id;
+            if (!replace_all) break;
+        }
+    }
+    return 0;
+}
+
+/*
+ * [SM9] Healing potion (0x35) @ 0x0046ADF0..0x0046AE4C: original copied min(elem[0].hp+2, max_hp)
+ * onto all elements, which could hurt healthy rear elements. Heal each living element individually.
+ */
+void __cdecl cf_heal_potion_unit(int32_t uid) {
+    if (uid < 0 || uid >= 500) return;
+    const uint8_t *u = (const uint8_t *)(0x0056C628u + (uint32_t)uid * 117u);
+    int32_t count  = (int32_t)u[0x06];
+    int32_t max_hp = (int32_t)u[0x1D];
+    const uint16_t *elem_ids = (const uint16_t *)(u + 0x4D);
+    if (count > 20) count = 20;
+    for (int i = 0; i < count; ++i) {
+        uint32_t eid = (uint32_t)elem_ids[i];
+        int16_t *hp_ptr = (int16_t *)(0x0054BD0Fu + eid * 65u);
+        int32_t hp = (int32_t)(*hp_ptr);
+        if (hp >= 0) {
+            hp += 2;
+            if (hp > max_hp) hp = max_hp;
+            *hp_ptr = (int16_t)hp;
+        }
+    }
+}
+
+__attribute__((naked)) static void cf_heal_potion_hook(void) {
+    __asm__ __volatile__(
+        "pushal\n\t"
+        "pushl 0x08(%%ebp)\n\t"
+        "call _cf_heal_potion_unit\n\t"
+        "addl $4, %%esp\n\t"
+        "popal\n\t"
+        "pushl $0x0046AE4C\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
 static void apply_dw1_combat_fixes(const char *ini_path) {
     /*
      * [M1] Broken SWAP macro in core melee resolver (0x00458B50): 20 no-op swaps in 7 blocks.
@@ -437,5 +490,28 @@ static void apply_dw1_combat_fixes(const char *ini_path) {
             0x83, 0xBD, 0xD8, 0xFE, 0xFF, 0xFF, 0x14        /* cmp dword ptr [ebp-0x128], 20 */
         };
         cf_install_jmp(0x00418745u, s1_exp, sizeof(s1_exp), (uintptr_t)&cf_spell_fail_mana_hook);
+
+        /* [SM2] 0x0041C12A: Wahnsinn (0x88D) rand() % 7 -> % 6 (fixes OOB hex direction 6) */
+        static const uint8_t sm2_exp[5] = { 0xB9, 0x07, 0x00, 0x00, 0x00 };
+        static const uint8_t sm2_rep[5] = { 0xB9, 0x06, 0x00, 0x00, 0x00 };
+        cf_patch_bytes(0x0041C12Au, sm2_exp, sm2_rep, sizeof(sm2_exp));
+
+        /* [SM8] 0x0046BA18: replace_item stops after first match (except turn-reset IDs) */
+        static const uint8_t sm8_exp[9] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x04, 0x53, 0x56, 0x57 };
+        cf_install_jmp(0x0046BA18u, sm8_exp, sizeof(sm8_exp), (uintptr_t)&cf_hook_replace_item);
+
+        /* [SM9] 0x0046ADF0: Healing potion (0x35) heals each element individually */
+        static const uint8_t sm9_exp[7] = { 0xC7, 0x45, 0xFC, 0x00, 0x00, 0x00, 0x00 };
+        cf_install_jmp(0x0046ADF0u, sm9_exp, sizeof(sm9_exp), (uintptr_t)&cf_heal_potion_hook);
+
+        /* [SM11] 0x00419CA1: Kleine Freunde (0x862) ORs 0x4F9764 instead of overwriting weather flags */
+        static const uint8_t sm11_exp[10] = { 0xC7, 0x05, 0x64, 0x97, 0x4F, 0x00, 0x00, 0x00, 0x00, 0x02 };
+        static const uint8_t sm11_rep[10] = { 0x81, 0x0D, 0x64, 0x97, 0x4F, 0x00, 0x00, 0x00, 0x00, 0x02 };
+        cf_patch_bytes(0x00419CA1u, sm11_exp, sm11_rep, sizeof(sm11_exp));
+
+        /* [SM15] 0x00418E35: MP wait flag 0x4F9F1C cleared (and ~8) instead of ORed (or 8) */
+        static const uint8_t sm15_exp[7] = { 0x83, 0x0D, 0x1C, 0x9F, 0x4F, 0x00, 0x08 };
+        static const uint8_t sm15_rep[7] = { 0x83, 0x25, 0x1C, 0x9F, 0x4F, 0x00, 0xF7 };
+        cf_patch_bytes(0x00418E35u, sm15_exp, sm15_rep, sizeof(sm15_exp));
     }
 }
