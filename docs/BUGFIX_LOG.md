@@ -106,3 +106,15 @@ Dieses Dokument protokolliert alle durch Reverse Engineering in `dw1.exe` (v1.31
 | **`[AI3]`** | **Hoch** | `0x00407839`, `0x00407879` | `get_next_geg` las `target_uid` (`[ebp-0x48]`) statt `self_uid` (`[ebp+0x08]`) für den BP-Radius-Check → langsame KI jagte schnelle Kavallerie, schnelle KI unterschätzte eigene Reichweite. | `KIBugsBeheben` |
 | **`[AI7]`** | Mittel | `0x00405794`, `0x00405827`, `0x00405993` | `DO_C_UNIT`, `DO_UNIT_NEW` und `DO_C_UNIT_NEW` prüften `U+0x02` (`race`) statt `U+0x06` (`elem_count`) > 0 → tote Einheiten wurden als aktiv gewertet. | `KIBugsBeheben` |
 | **`[AI8]`** | Mittel | `0x004142E2` | `check_hex_ring_around_unit` prüfte `elem.dy != 0` statt `elem.dy & 1` → bei geradem `dy != 0` auf ungeraden Zeilen um 1 Hex verschobene Ring-Treffer. | `KIBugsBeheben` |
+
+---
+
+## 9. Kapitel 06 – DirectDraw-16-Bit-Renderer & Sprite-Cache (`combat_fixes.c`)
+
+| ID | Schwere | VA in `dw1.exe` | Originalfehler (1997) | INI-Schalter |
+|---|---|---|---|---|
+| **`[UI1]`** | **Kritisch** | `0x004930C4` | Single-Surface-Fallback machte `shl [0x5023F4], 1` statt `sar 1` → `g_clip_right` × 4 pro Frame (Overflow auf `0` nach ~15 Frames). | `GrafikRendererBugsBeheben` |
+| **`[UI2]`** | **Kritisch** | `0x004C8F99` | `dd_lock_offscreen` rief bei `DDERR_SURFACELOST` `Restore()` auf **Primary** (`0x606D74`) statt **Offscreen** (`0x60636C`) auf. | `GrafikRendererBugsBeheben` |
+| **`[UI3]`** | **Hoch** | `0x0049AF0B`, `0x0049AF4D` | Falsche RGB565-LSB-Maske `0x0861` statt `0x0821` löschte beim 16-Bit-Alpha-Blending/Schatten ein zusätzliches Grün-Bit (Grünstich/Banding). | `GrafikRendererBugsBeheben` |
+| **`[UI5]`** | **Hoch** | `0x004C132B` | Off-by-One (`jge` statt `jg`) beim Kopieren der RGB555-Sprite-Palette in `alpha_blit` (+2 B Überlesefehler). | `GrafikRendererBugsBeheben` |
+| **`[UI9]`** | Mittel | `0x0047DD95` | Off-by-One (`jg` statt `jge`) bei der 30.000-Slot-Grenze im Sprite-Cache. | `GrafikRendererBugsBeheben` |

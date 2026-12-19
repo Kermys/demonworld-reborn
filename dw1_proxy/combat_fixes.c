@@ -672,4 +672,46 @@ static void apply_dw1_combat_fixes(const char *ini_path) {
         static const uint8_t ai8_rep[8] = { 0xA8, 0x01, 0x0F, 0x84, 0x0C, 0x00, 0x00, 0x00 };
         cf_patch_bytes(0x004142E2u, ai8_exp, ai8_rep, sizeof(ai8_exp));
     }
+
+    /*
+     * [UI1, UI2, UI3, UI5, UI9] Chapter 06 DirectDraw 16-bit Renderer & Sprite Cache fixes:
+     *   [UI1] 0x004930C4: single-surface fallback shl [0x5023F4],1 -> sar [0x5023F4],1
+     *   [UI2] 0x004C8F99 & 0x004C8F9F: dd_lock_offscreen Restore() on Offscreen (0x60636C) instead of Primary (0x606D74)
+     *   [UI3] 0x0049AF0B & 0x0049AF4D: RGB565 LSB mask 0x0861 -> 0x0821 (fixes green-tint/banding in 16-bit alpha)
+     *   [UI5] 0x004C132B: alpha_blit RGB555 palette copy off-by-one jge -> jg
+     *   [UI9] 0x0047DD95: 30,000-slot sprite cache off-by-one jg -> jge
+     */
+    if (GetPrivateProfileIntA("Fehlerbehebungen", "GrafikRendererBugsBeheben", 1, ini_path) != 0) {
+        /* [UI1] */
+        static const uint8_t ui1_exp[6] = { 0xD1, 0x25, 0xF4, 0x23, 0x50, 0x00 };
+        static const uint8_t ui1_rep[6] = { 0xD1, 0x3D, 0xF4, 0x23, 0x50, 0x00 };
+        cf_patch_bytes(0x004930C4u, ui1_exp, ui1_rep, sizeof(ui1_exp));
+
+        /* [UI2] */
+        static const uint8_t ui2_exp[11] = {
+            0xA1, 0x74, 0x6D, 0x60, 0x00, 0x50,
+            0xA1, 0x74, 0x6D, 0x60, 0x00
+        };
+        static const uint8_t ui2_rep[11] = {
+            0xA1, 0x6C, 0x63, 0x60, 0x00, 0x50,
+            0xA1, 0x6C, 0x63, 0x60, 0x00
+        };
+        cf_patch_bytes(0x004C8F99u, ui2_exp, ui2_rep, sizeof(ui2_exp));
+
+        /* [UI3] */
+        static const uint8_t ui3_exp[7] = { 0xC7, 0x45, 0xFC, 0x61, 0x08, 0x00, 0x00 };
+        static const uint8_t ui3_rep[7] = { 0xC7, 0x45, 0xFC, 0x21, 0x08, 0x00, 0x00 };
+        cf_patch_bytes(0x0049AF0Bu, ui3_exp, ui3_rep, sizeof(ui3_exp));
+        cf_patch_bytes(0x0049AF4Du, ui3_exp, ui3_rep, sizeof(ui3_exp));
+
+        /* [UI5] */
+        static const uint8_t ui5_exp[3] = { 0x49, 0x7D, 0xF1 };
+        static const uint8_t ui5_rep[3] = { 0x49, 0x7F, 0xF1 };
+        cf_patch_bytes(0x004C132Bu, ui5_exp, ui5_rep, sizeof(ui5_exp));
+
+        /* [UI9] */
+        static const uint8_t ui9_exp[6] = { 0x0F, 0x8F, 0x6F, 0x00, 0x00, 0x00 };
+        static const uint8_t ui9_rep[6] = { 0x0F, 0x8D, 0x6F, 0x00, 0x00, 0x00 };
+        cf_patch_bytes(0x0047DD95u, ui9_exp, ui9_rep, sizeof(ui9_exp));
+    }
 }
