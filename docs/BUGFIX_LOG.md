@@ -74,3 +74,16 @@ Dieses Dokument protokolliert alle durch Reverse Engineering in `dw1.exe` (v1.31
 | **`[SM9]`** | **Hoch** | `0x0046ADF0` | **Heiltrank (`0x35`)** überschrieb die HP *aller* Elemente mit `min(elem[0].hp + 2, max_hp)` (konnte gesunde Elemente verletzen); heilt nun jedes lebende Element individuell. | `MagieUndTrankBugsBeheben` |
 | **`[SM11]`** | Mittel | `0x00419CA1` | **Kleine Freunde (`0x862`)** überschrieb globale Flags `0x4F9764 = 0x02000000` statt `\|=` und löschte aktive Wettereffekte. | `MagieUndTrankBugsBeheben` |
 | **`[SM15]`** | Niedrig | `0x00418E35` | MP-Wait-Flag `0x4F9F1C` wurde nach Bestätigung mit `or 0x08` gesetzt statt mit `and ~0x08` gelöscht. | `MagieUndTrankBugsBeheben` |
+
+---
+
+## 6. Phase 3 – Moral, Formationen & Gelände (`combat_fixes.c`)
+
+| ID | Schwere | VA in `dw1.exe` | Originalfehler (1997) | INI-Schalter |
+|---|---|---|---|---|
+| **`[MT1]`** | **Hoch** | `0x0046369D` | Off-by-One (`jg` statt `jge`) bei der Kommandanten-Index-Prüfung in `discipline_check` (analog zu `[M6]`). | `MoralFormationGelaendeBeheben` |
+| **`[MT2]`** | **Hoch** | `0x00408273`, `0x0040872C` | `rout_unit` füllte MP-Paket `0x1F` in `0x5F8798`, sendete aber 2× den falschen Puffer `0x5F7D40`. | `MoralFormationGelaendeBeheben` |
+| **`[MT4]`** | **Kritisch** | `0x004A77E3` | Uninitialisiertes `[ebp-0x24]` (nur im Karree-Zweig gesetzt) überschrieb bei jedem Formationswechsel `D[uid]+0x0B` (Speed-Trank-Überdosis-Zähler → Soforttod-Gefahr); auf Karree (`active_form == 2`) beschränkt. | `MoralFormationGelaendeBeheben` |
+| **`[MT5]`** | **Hoch** | `0x0049FA4F` | `calc_step_move_cost` las globale `0x5EF724` statt Argument `uid` (`[ebp+0x10]`) → 15 von 16 Aufrufern nutzten den `move_type` einer fremden Einheit. | `MoralFormationGelaendeBeheben` |
+| **`[MT7]`** | Mittel | `0x004A51BD` | `check_hex_hazard_damage` übergab Spell-ID `0x88F` statt `elem_id` (`[ebp-0x04]`) an `chck_effx`. | `MoralFormationGelaendeBeheben` |
+| **`[MT9]`** | Mittel | `0x004F833C` | Karree Stufe 3 Slot `[14]` hatte doppelte Koordinate `(1, 2)` wie Slot `[12]` statt fehlendem Innenring-Hex `(2, 1)`. | `MoralFormationGelaendeBeheben` |

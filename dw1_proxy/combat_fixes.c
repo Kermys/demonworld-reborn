@@ -514,4 +514,46 @@ static void apply_dw1_combat_fixes(const char *ini_path) {
         static const uint8_t sm15_rep[7] = { 0x83, 0x25, 0x1C, 0x9F, 0x4F, 0x00, 0xF7 };
         cf_patch_bytes(0x00418E35u, sm15_exp, sm15_rep, sizeof(sm15_exp));
     }
+
+    /*
+     * [MT1, MT2, MT4, MT5, MT7, MT9] Phase 3 Morale, Formation & Terrain fixes:
+     *   [MT1] 0x0046369D: discipline_check commander bounds jg -> jge
+     *   [MT2] 0x00408273 & 0x0040872C: rout_unit MP packet 0x1F sends 0x5F8798 instead of 0x5F7D40
+     *   [MT4] 0x004A77E3: change_formation only writes D[uid]+0x0B when active_form == 2 (Karree)
+     *   [MT5] 0x0049FA4F: calc_step_move_cost reads arg uid [ebp+0x10] instead of global 0x5EF724
+     *   [MT7] 0x004A51BD: check_hex_hazard_damage passes elem_id [ebp-0x04] instead of 0x88F
+     *   [MT9] 0x004F833C: Karree tier 3 slot [14] duplicate (1,2) -> (2,1)
+     */
+    if (GetPrivateProfileIntA("Fehlerbehebungen", "MoralFormationGelaendeBeheben", 1, ini_path) != 0) {
+        /* [MT1] */
+        static const uint8_t mt1_exp[6] = { 0x0F, 0x8F, 0x77, 0x00, 0x00, 0x00 };
+        static const uint8_t mt1_rep[6] = { 0x0F, 0x8D, 0x77, 0x00, 0x00, 0x00 };
+        cf_patch_bytes(0x0046369Du, mt1_exp, mt1_rep, sizeof(mt1_exp));
+
+        /* [MT2] */
+        static const uint8_t mt2_exp[5] = { 0x68, 0x40, 0x7D, 0x5F, 0x00 };
+        static const uint8_t mt2_rep[5] = { 0x68, 0x98, 0x87, 0x5F, 0x00 };
+        cf_patch_bytes(0x00408273u, mt2_exp, mt2_rep, sizeof(mt2_exp));
+        cf_patch_bytes(0x0040872Cu, mt2_exp, mt2_rep, sizeof(mt2_exp));
+
+        /* [MT4] test ecx,ecx; je +0x10 -> cmp ecx,2; jne +0x13 (0x4A77FB); nop x3 */
+        static const uint8_t mt4_exp[8] = { 0x85, 0xC9, 0x0F, 0x84, 0x10, 0x00, 0x00, 0x00 };
+        static const uint8_t mt4_rep[8] = { 0x83, 0xF9, 0x02, 0x75, 0x13, 0x90, 0x90, 0x90 };
+        cf_patch_bytes(0x004A77E3u, mt4_exp, mt4_rep, sizeof(mt4_exp));
+
+        /* [MT5] */
+        static const uint8_t mt5_exp[5] = { 0xA1, 0x24, 0xF7, 0x5E, 0x00 };
+        static const uint8_t mt5_rep[5] = { 0x8B, 0x45, 0x10, 0x90, 0x90 };
+        cf_patch_bytes(0x0049FA4Fu, mt5_exp, mt5_rep, sizeof(mt5_exp));
+
+        /* [MT7] */
+        static const uint8_t mt7_exp[5] = { 0x68, 0x8F, 0x08, 0x00, 0x00 };
+        static const uint8_t mt7_rep[5] = { 0xFF, 0x75, 0xFC, 0x90, 0x90 };
+        cf_patch_bytes(0x004A51BDu, mt7_exp, mt7_rep, sizeof(mt7_exp));
+
+        /* [MT9] */
+        static const uint8_t mt9_exp[6] = { 0x01, 0x00, 0x02, 0x00, 0x02, 0x00 };
+        static const uint8_t mt9_rep[6] = { 0x02, 0x00, 0x01, 0x00, 0x02, 0x00 };
+        cf_patch_bytes(0x004F833Cu, mt9_exp, mt9_rep, sizeof(mt9_exp));
+    }
 }
