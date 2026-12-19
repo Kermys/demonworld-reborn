@@ -160,6 +160,30 @@ __attribute__((naked)) static void cf_spell_fail_mana_hook(void) {
     );
 }
 
+/*
+ * [N4] reform_unit_after_melee @ 0x0045C926: contact_elem_count++ ([ebp-0x15C]) was placed
+ * inside `if (contact_count[i] > max_contacts)` instead of `if (contact_count[i] > 0)`.
+ * Entry: eax = sign-extended contact_count[i]; exits to 0x0045C958.
+ */
+__attribute__((naked)) static void cf_reform_contact_count_hook(void) {
+    __asm__ __volatile__(
+        "testl %%eax, %%eax\n\t"
+        "jle 1f\n\t"
+        "incw -0x15c(%%ebp)\n\t"
+        "1:\n\t"
+        "movswl -0xf0(%%ebp), %%ecx\n\t"
+        "cmpl %%ecx, %%eax\n\t"
+        "jle 2f\n\t"
+        "movw %%ax, -0xf0(%%ebp)\n\t"
+        "movw -0x10(%%ebp), %%ax\n\t"
+        "movw %%ax, -0x0c(%%ebp)\n\t"
+        "2:\n\t"
+        "pushl $0x0045C958\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
 static void apply_dw1_combat_fixes(const char *ini_path) {
     /*
      * [M1] Broken SWAP macro in core melee resolver (0x00458B50): 20 no-op swaps in 7 blocks.
@@ -255,6 +279,25 @@ static void apply_dw1_combat_fixes(const char *ini_path) {
         static const uint8_t m6_exp[6] = { 0x0F, 0x8F, 0x78, 0x00, 0x00, 0x00 };
         static const uint8_t m6_rep[6] = { 0x0F, 0x8D, 0x78, 0x00, 0x00, 0x00 };
         cf_patch_bytes(0x00463414u, m6_exp, m6_rep, sizeof(m6_exp));
+
+        /* [N1] 0x0045BAE2: (0+6-5-2)%6 == -1 loses +2 flank bonus -> add ecx, 12 */
+        static const uint8_t n1_exp[3] = { 0x83, 0xC1, 0x06 };
+        static const uint8_t n1_rep[3] = { 0x83, 0xC1, 0x0C };
+        cf_patch_bytes(0x0045BAE2u, n1_exp, n1_rep, sizeof(n1_exp));
+
+        /* [N2] 0x0045C19B: validate_unit_elems checks DynamicUnit[i] -> DynamicUnit[uid] */
+        static const uint8_t n2_exp[4] = { 0x0F, 0xBF, 0x45, 0xB4 };
+        static const uint8_t n2_rep[4] = { 0x8B, 0x45, 0x08, 0x90 };
+        cf_patch_bytes(0x0045C19Bu, n2_exp, n2_rep, sizeof(n2_exp));
+
+        /* [N4] 0x0045C926: reform_unit_after_melee counts contact_elem_count for all contact > 0 */
+        static const uint8_t n4_exp[7] = { 0x0F, 0xBF, 0x8D, 0x10, 0xFF, 0xFF, 0xFF };
+        cf_install_jmp(0x0045C926u, n4_exp, sizeof(n4_exp), (uintptr_t)&cf_reform_contact_count_hook);
+
+        /* [N7] 0x0045B751: auto-followup round jmp 0x458CE8 -> 0x458B5C (re-init locals/dead_count) */
+        static const uint8_t n7_exp[5] = { 0xE9, 0x92, 0xD5, 0xFF, 0xFF };
+        static const uint8_t n7_rep[5] = { 0xE9, 0x06, 0xD4, 0xFF, 0xFF };
+        cf_patch_bytes(0x0045B751u, n7_exp, n7_rep, sizeof(n7_exp));
     }
 
     /*
