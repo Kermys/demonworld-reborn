@@ -19,6 +19,7 @@ Alle Runtime-Fixes sind in [`dw1_proxy/`](../../dw1_proxy/) (`dplayx.c`, `audio_
 | **05** | [05_ai_pathfinding.md](05_ai_pathfinding.md) | KI-Engine (`0x004020EF..0x00414467`: `copmi`, 19 Opcodes, `get_next_geg`, `was_soll_ich_tun`, `instans_2`, `microcode`) & 2-stufige Pfadfindung (`dijkstra_wave_path @ 0x00454A30` + rekursiver Multi-Element-DFS `0x0049E240`). |
 | **06** | [06_rendering_sprites_ui.md](06_rendering_sprites_ui.md) | DirectDraw-16-Bit-Wrapper (`0x004C78A0..0x004CA86F`), RGB555/565-Masken, 16-Bit-Tag-RLE-Sprite-Blitter & 30.000-Slot-Cache (`0x0047DCE0`, `0x004C04E0`), Hex-Map-Renderer (`56×46`-Raster, `-28 px` Parität), `WndProc` (`0x00484FC5`) & Timer. |
 | **07** | [07_multiplayer_scripts_scenarios.md](07_multiplayer_scripts_scenarios.md) | Szenario-Script-Interpreter (`0x004B1D39`, 67 Opcodes), Sieg-/Niederlagen-Logik (`0x004B6DD2..0x004B9C78`, 14 Bits), DirectPlay-Multiplayer (`0x00452B90`, `0x004BAE75..0x004BEC72`: 39 RX-/38 TX-Pakete, 29 Sub-Opcodes, Savegame-Transfer). |
+| **08** | [08_kampagne_exe.md](08_kampagne_exe.md) | Full-REA `Kampagne.exe` (MSVC-4.20-Debug-Build): `WinMain`/`WndProc`/Zustandsmaschine (`0x0041357A..0x004149AD`), `smackw32.DLL`-Proxy (7 Ordinals), 3×3-Punkte-Pool & 17-Einheiten-Rekrutierungskatalog (`0x0045BFE8`, `"LOUDNESS"`-Cheat), `wabel.fad`/`TAGEBUCH.FAD`, 16 Smacker-Szenen, Prozess-Round-Trip & Bug-Audit (`[K1..K10]` verifiziert, **`[K5]`** widerlegt, **`[K7]`** präzisiert, **`[K11..K17]`** neu). |
 
 ---
 
