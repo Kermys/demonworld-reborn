@@ -184,6 +184,26 @@ __attribute__((naked)) static void cf_reform_contact_count_hook(void) {
     );
 }
 
+/*
+ * [RB4b] overwatch_ranged_volley @ 0x00461ACB: when prior_count[i] != 0 (supporter bundled
+ * into an earlier shooter's roll), clear att_elems[i] = 0 before skipping to 0x00461B90 so
+ * bundled supporters never turn into guaranteed 1-HP auto-hits in the execution loop.
+ */
+__attribute__((naked)) static void cf_ranged_supporter_clear_hook(void) {
+    __asm__ __volatile__(
+        "testl %%eax, %%eax\n\t"
+        "jne 1f\n\t"
+        "pushl $0x00461AD3\n\t"
+        "ret\n\t"
+        "1:\n\t"
+        "movswl -0xf8(%%ebp), %%eax\n\t"
+        "movw $0, -0xf4(%%ebp,%%eax,2)\n\t"
+        "pushl $0x00461B90\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
 static void apply_dw1_combat_fixes(const char *ini_path) {
     /*
      * [M1] Broken SWAP macro in core melee resolver (0x00458B50): 20 no-op swaps in 7 blocks.
@@ -335,6 +355,34 @@ static void apply_dw1_combat_fixes(const char *ini_path) {
         static const uint8_t r4_exp[6] = { 0x66, 0xC7, 0x45, 0xEC, 0x01, 0x00 };
         static const uint8_t r4_rep[6] = { 0x66, 0xC7, 0x45, 0xEC, 0x00, 0x00 };
         cf_patch_bytes(0x00462D14u, r4_exp, r4_rep, sizeof(r4_exp));
+
+        /* [RB1] 0x00467122: cannon splash pushes (y, x) instead of (ny, nx) -> 7x center hit! */
+        static const uint8_t rb1_exp[8] = { 0x8B, 0x45, 0x0C, 0x50, 0x8B, 0x45, 0x08, 0x50 };
+        static const uint8_t rb1_rep[8] = { 0x8B, 0x45, 0xFC, 0x50, 0x8B, 0x45, 0xDC, 0x50 };
+        cf_patch_bytes(0x00467122u, rb1_exp, rb1_rep, sizeof(rb1_exp));
+
+        /* [RB2] 0x00466B78 (mortar) & 0x00467120 (cannon): double -1 in splash (-2 -> -1) */
+        static const uint8_t rb2a_exp[3] = { 0x03, 0xC8, 0x49 }; /* add ecx, eax; dec ecx */
+        static const uint8_t rb2a_rep[3] = { 0x03, 0xC8, 0x90 }; /* add ecx, eax; nop */
+        cf_patch_bytes(0x00466B76u, rb2a_exp, rb2a_rep, sizeof(rb2a_exp));
+
+        static const uint8_t rb2b_exp[4] = { 0x8B, 0x45, 0xEC, 0x48 }; /* mov eax, [ebp-0x14]; dec eax */
+        static const uint8_t rb2b_rep[4] = { 0x8B, 0x45, 0xEC, 0x90 }; /* mov eax, [ebp-0x14]; nop */
+        cf_patch_bytes(0x0046711Du, rb2b_exp, rb2b_rep, sizeof(rb2b_exp));
+
+        /* [RB4b] 0x00461ACB: clear att_elems[i] for bundled volley supporters before skipping */
+        static const uint8_t rb4b_exp[8] = { 0x85, 0xC0, 0x0F, 0x85, 0xBD, 0x00, 0x00, 0x00 };
+        cf_install_jmp(0x00461ACBu, rb4b_exp, sizeof(rb4b_exp), (uintptr_t)&cf_ranged_supporter_clear_hook);
+
+        /* [RB5] 0x00462C6B: ranged flank modulo (0+6-5-2)%6 == -1 -> add edx, 12 */
+        static const uint8_t rb5_exp[3] = { 0x83, 0xC2, 0x06 };
+        static const uint8_t rb5_rep[3] = { 0x83, 0xC2, 0x0C };
+        cf_patch_bytes(0x00462C6Bu, rb5_exp, rb5_rep, sizeof(rb5_exp));
+
+        /* [RB9] 0x004B0E92: forest LOS budget==0 jumped to return 1 (clear) -> return 0 (blocked) */
+        static const uint8_t rb9_exp[5] = { 0xE9, 0x14, 0x00, 0x00, 0x00 };
+        static const uint8_t rb9_rep[5] = { 0x31, 0xC0, 0xEB, 0x1F, 0x90 }; /* xor eax,eax; jmp +0x1f (0x4b0eb5); nop */
+        cf_patch_bytes(0x004B0E92u, rb9_exp, rb9_rep, sizeof(rb9_exp));
     }
 
     /*
