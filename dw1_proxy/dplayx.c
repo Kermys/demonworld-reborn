@@ -20,6 +20,7 @@ static char g_temp_path[MAX_PATH] = ".\\temp.000";
 static char g_hi_path[MAX_PATH]   = ".\\hi.t";
 
 #include "audio_engine.c"
+#include "combat_fixes.c"
 
 /* Real dplayx.dll function pointers (loaded lazily or at DllMain) */
 void *g_fn_ord1 = NULL; /* DirectPlayCreate */
@@ -929,6 +930,7 @@ static void apply_dw1_patches(void) {
      * and Unit-Sound-Slot-6 copy-paste loader fix (@ 0x0043C12E).
      */
     audio_engine_init(g_ini_path);
+    apply_dw1_combat_fixes(g_ini_path);
 }
 
 BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {

@@ -1,0 +1,350 @@
+/*
+ * Demonworld 1 (v1.31) — Phase 2 Combat, Ranged & Magic Core Fixes
+ *
+ * Included from dplayx.c and invoked via apply_dw1_combat_fixes(g_ini_path).
+ * Every single patch verifies exact expected bytes against dw1.exe v1.31 before writing,
+ * uses VirtualProtect + FlushInstructionCache, and leaves dw1.exe untouched on disk.
+ *
+ * INI switches under [Fehlerbehebungen] (all default = 1):
+ *   NahkampfSwapBugBeheben=1       ; [M1] 20 broken SWAP macros across 7 blocks in 0x00458B50
+ *   NahkampfModifikatorenBeheben=1 ; [M2..M6] defender extra atk, facing, !=0x24||!=0x23, terrain, morale cap
+ *   FernkampfBugsBeheben=1         ; [R1..R4] beschuss HP==0 & air-dmg mutation, skill uid, single-base +6
+ *   MagieUndTrankBugsBeheben=1     ; [G1..G2, S1] speed potion overflow, 0x84d AP underflow, spell-fail mana
+ */
+
+static int cf_bytes_match(const uint8_t *addr, const uint8_t *expected, size_t len) {
+    MEMORY_BASIC_INFORMATION mbi;
+    if (!VirtualQuery(addr, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) {
+        return 0;
+    }
+    for (size_t i = 0; i < len; ++i) {
+        if (addr[i] != expected[i]) return 0;
+    }
+    return 1;
+}
+
+static int cf_patch_bytes(uintptr_t va, const uint8_t *expected, const uint8_t *replacement, size_t len) {
+    uint8_t *addr = (uint8_t *)va;
+    if (!cf_bytes_match(addr, expected, len)) return 0;
+
+    DWORD old_prot = 0, dummy = 0;
+    if (!VirtualProtect(addr, len, PAGE_EXECUTE_READWRITE, &old_prot)) return 0;
+    for (size_t i = 0; i < len; ++i) {
+        addr[i] = replacement[i];
+    }
+    VirtualProtect(addr, len, old_prot, &dummy);
+    FlushInstructionCache(GetCurrentProcess(), addr, len);
+    return 1;
+}
+
+static int cf_install_jmp(uintptr_t va, const uint8_t *expected, size_t len, uintptr_t target) {
+    if (len < 5) return 0;
+    uint8_t *addr = (uint8_t *)va;
+    if (!cf_bytes_match(addr, expected, len)) return 0;
+
+    DWORD old_prot = 0, dummy = 0;
+    if (!VirtualProtect(addr, len, PAGE_EXECUTE_READWRITE, &old_prot)) return 0;
+
+    int32_t rel = (int32_t)(target - ((uintptr_t)addr + 5));
+    addr[0] = 0xE9; /* jmp rel32 */
+    addr[1] = (uint8_t)(rel & 0xFF);
+    addr[2] = (uint8_t)((rel >> 8) & 0xFF);
+    addr[3] = (uint8_t)((rel >> 16) & 0xFF);
+    addr[4] = (uint8_t)((rel >> 24) & 0xFF);
+    for (size_t i = 5; i < len; ++i) {
+        addr[i] = 0x90; /* nop */
+    }
+    VirtualProtect(addr, len, old_prot, &dummy);
+    FlushInstructionCache(GetCurrentProcess(), addr, len);
+    return 1;
+}
+
+/*
+ * [R2] beschuss (0x0041DDB0) mutates [ebp+0x10] (dmg) while processing the ground unit.
+ * edi is callee-saved and completely unused inside beschuss, so saving original dmg
+ * into edi makes this fix 100% reentrant and thread-safe with zero global state.
+ */
+__attribute__((naked)) static void cf_beschuss_save_dmg_hook(void) {
+    __asm__ __volatile__(
+        "movl 0x10(%%ebp), %%edi\n\t"
+        "movl %%eax, -0x08(%%ebp)\n\t"
+        "cmpl $2, 0x14(%%ebp)\n\t"
+        "pushl $0x0041DE12\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
+__attribute__((naked)) static void cf_beschuss_restore_dmg_hook(void) {
+    __asm__ __volatile__(
+        "movl %%edi, 0x10(%%ebp)\n\t"
+        "cmpl $0, 0x10(%%ebp)\n\t"
+        "jge 1f\n\t"
+        "pushl $0x0041DF66\n\t"
+        "ret\n\t"
+        "1:\n\t"
+        "pushl $0x0041DF85\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
+/*
+ * [G2] Effect 0x84d AP penalty saturating subtraction (avoids uint8_t underflow to 238..255).
+ * Both hooks preserve all registers except ecx (cl receives clamped AP).
+ */
+__attribute__((naked)) static void cf_slow_ap_sub12_hook(void) {
+    __asm__ __volatile__(
+        "movzbl 0x005CD5DB(%%eax,%%eax,8), %%ecx\n\t"
+        "subl $12, %%ecx\n\t"
+        "jns 1f\n\t"
+        "xorl %%ecx, %%ecx\n\t"
+        "1:\n\t"
+        "pushl $0x0046B8AF\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
+__attribute__((naked)) static void cf_slow_ap_sub18_hook(void) {
+    __asm__ __volatile__(
+        "movzbl 0x005CD5DB(%%eax,%%eax,8), %%ecx\n\t"
+        "subl $18, %%ecx\n\t"
+        "jns 1f\n\t"
+        "xorl %%ecx, %%ecx\n\t"
+        "1:\n\t"
+        "pushl $0x004A4C3E\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
+/*
+ * [S1] Spell failure mana deduction @ 0x00418745..0x00418854.
+ * Replaces missing else-if chain + dead unsigned <0 check + >20 wipe hack.
+ * Also reached directly from spell_backfire_hook_naked @ 0x004183F2 when KeinZauberRueckschlag=1.
+ */
+void __cdecl cf_apply_spell_fail_mana(int32_t caster_uid, int32_t roll) {
+    if (caster_uid < 0 || caster_uid >= 500) return;
+
+    uint8_t *mana_ptr = (uint8_t *)(0x005CD5DFu + (uint32_t)caster_uid * 45u);
+    int32_t mana = (int32_t)(*mana_ptr);
+
+    if (roll >= 20) {
+        mana = 0;
+    } else if (roll >= 15) {
+        mana >>= 1;
+    } else if (roll >= 5) {
+        mana -= 5;
+    } else {
+        typedef int32_t (__cdecl *get_magic_cap_fn_t)(int32_t);
+        int32_t cap = ((get_magic_cap_fn_t)0x00464217u)(caster_uid);
+        mana -= cap;
+    }
+
+    if (mana < 0) mana = 0;
+    *mana_ptr = (uint8_t)mana;
+}
+
+__attribute__((naked)) static void cf_spell_fail_mana_hook(void) {
+    __asm__ __volatile__(
+        "pushal\n\t"
+        "pushl -0x128(%%ebp)\n\t"
+        "pushl -0x110(%%ebp)\n\t"
+        "call _cf_apply_spell_fail_mana\n\t"
+        "addl $8, %%esp\n\t"
+        "popal\n\t"
+        "pushl $0x00418855\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
+static void apply_dw1_combat_fixes(const char *ini_path) {
+    /*
+     * [M1] Broken SWAP macro in core melee resolver (0x00458B50): 20 no-op swaps in 7 blocks.
+     * Fixes:
+     *   - 7x att <-> def:           mov [ebp+0x8], eax  -> mov [ebp+0xC], eax
+     *   - 7x att_prio <-> def_prio: mov [ebp-0x98], ax  -> mov [ebp-0xA4], ax
+     *   - 6x def_loss <-> att_loss: replace 33B with xchg-based swap (15B + 18 NOPs)
+     */
+    if (GetPrivateProfileIntA("Fehlerbehebungen", "NahkampfSwapBugBeheben", 1, ini_path) != 0) {
+        static const uint8_t att_swap_exp[3] = { 0x89, 0x45, 0x08 };
+        static const uint8_t att_swap_rep[3] = { 0x89, 0x45, 0x0C };
+        static const uintptr_t att_swap_addrs[7] = {
+            0x004596A5u, 0x0045A85Eu, 0x0045A8EAu, 0x0045A96Au,
+            0x0045A9E7u, 0x0045AC3Cu, 0x0045ACD1u
+        };
+        for (int i = 0; i < 7; ++i) {
+            cf_patch_bytes(att_swap_addrs[i], att_swap_exp, att_swap_rep, sizeof(att_swap_exp));
+        }
+
+        static const uint8_t prio_swap_exp[7] = { 0x66, 0x89, 0x85, 0x68, 0xFF, 0xFF, 0xFF };
+        static const uint8_t prio_swap_rep[7] = { 0x66, 0x89, 0x85, 0x5C, 0xFF, 0xFF, 0xFF };
+        static const uintptr_t prio_swap_addrs[7] = {
+            0x004596CBu, 0x0045A884u, 0x0045A910u, 0x0045A990u,
+            0x0045AA0Du, 0x0045AC62u, 0x0045ACF7u
+        };
+        for (int i = 0; i < 7; ++i) {
+            cf_patch_bytes(prio_swap_addrs[i], prio_swap_exp, prio_swap_rep, sizeof(prio_swap_exp));
+        }
+
+        static const uint8_t loss_swap_exp[33] = {
+            0x66, 0x8B, 0x45, 0x80,                         /* mov ax, [ebp-0x80] */
+            0x66, 0x89, 0x85, 0x6C, 0xFF, 0xFF, 0xFF,       /* mov [ebp-0x94], ax */
+            0x66, 0x8B, 0x85, 0x78, 0xFF, 0xFF, 0xFF,       /* mov ax, [ebp-0x88] */
+            0x66, 0x89, 0x45, 0x80,                         /* mov [ebp-0x80], ax */
+            0x66, 0x8B, 0x85, 0x6C, 0xFF, 0xFF, 0xFF,       /* mov ax, [ebp-0x94] */
+            0x66, 0x89, 0x45, 0x80                          /* mov [ebp-0x80], ax (BUG!) */
+        };
+        static const uint8_t loss_swap_rep[33] = {
+            0x66, 0x8B, 0x45, 0x80,                         /* mov  ax, [ebp-0x80] */
+            0x66, 0x87, 0x85, 0x78, 0xFF, 0xFF, 0xFF,       /* xchg ax, [ebp-0x88] */
+            0x66, 0x89, 0x45, 0x80,                         /* mov  [ebp-0x80], ax */
+            0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+            0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+            0x90, 0x90, 0x90, 0x90, 0x90, 0x90
+        };
+        static const uintptr_t loss_swap_addrs[6] = {
+            0x0045A826u, 0x0045A8B2u, 0x0045A932u,
+            0x0045A9AFu, 0x0045AC04u, 0x0045AC99u
+        };
+        for (int i = 0; i < 6; ++i) {
+            cf_patch_bytes(loss_swap_addrs[i], loss_swap_exp, loss_swap_rep, sizeof(loss_swap_exp));
+        }
+    }
+
+    /*
+     * [M2..M6] Melee modifier & morale fixes:
+     *   [M2] 0x0045A38D: defender extra counterattack cmp eax, 2 -> cmp eax, 1
+     *   [M3] 0x0045BCED: defender facing lock checks [ebp-0x40] (att) -> [ebp-0x48] (def)
+     *   [M4] 0x0045BE82: impossible !=0x24 || !=0x23 jne 0x45BE99 -> je 0x45BEA1
+     *   [M5] 0x0045BF71: duplicate att_terrain [ebp-0x44] -> def_terrain [ebp-0x4C]
+     *   [M6] 0x00463414: morale commander bounds jg -> jge
+     */
+    if (GetPrivateProfileIntA("Fehlerbehebungen", "NahkampfModifikatorenBeheben", 1, ini_path) != 0) {
+        /* [M2] */
+        static const uint8_t m2_exp[10] = { 0x0F, 0xBF, 0x85, 0x60, 0xFF, 0xFF, 0xFF, 0x83, 0xF8, 0x02 };
+        static const uint8_t m2_rep[10] = { 0x0F, 0xBF, 0x85, 0x60, 0xFF, 0xFF, 0xFF, 0x83, 0xF8, 0x01 };
+        cf_patch_bytes(0x0045A386u, m2_exp, m2_rep, sizeof(m2_exp));
+
+        /* [M3] */
+        static const uint8_t m3_exp[3] = { 0x8B, 0x45, 0xC0 };
+        static const uint8_t m3_rep[3] = { 0x8B, 0x45, 0xB8 };
+        cf_patch_bytes(0x0045BCEDu, m3_exp, m3_rep, sizeof(m3_exp));
+
+        /* [M4] */
+        static const uint8_t m4_exp[6] = { 0x0F, 0x85, 0x11, 0x00, 0x00, 0x00 };
+        static const uint8_t m4_rep[6] = { 0x0F, 0x84, 0x19, 0x00, 0x00, 0x00 };
+        cf_patch_bytes(0x0045BE82u, m4_exp, m4_rep, sizeof(m4_exp));
+
+        /* [M5] */
+        static const uint8_t m5_exp[30] = {
+            0x83, 0x7D, 0xBC, 0x07, 0x0F, 0x84, 0x14, 0x00, 0x00, 0x00,
+            0x83, 0x7D, 0xBC, 0x11, 0x0F, 0x84, 0x0A, 0x00, 0x00, 0x00,
+            0x83, 0x7D, 0xBC, 0x12, 0x0F, 0x85, 0x08, 0x00, 0x00, 0x00
+        };
+        static const uint8_t m5_rep[30] = {
+            0x83, 0x7D, 0xB4, 0x07, 0x0F, 0x84, 0x14, 0x00, 0x00, 0x00,
+            0x83, 0x7D, 0xB4, 0x11, 0x0F, 0x84, 0x0A, 0x00, 0x00, 0x00,
+            0x83, 0x7D, 0xB4, 0x12, 0x0F, 0x85, 0x08, 0x00, 0x00, 0x00
+        };
+        cf_patch_bytes(0x0045BF71u, m5_exp, m5_rep, sizeof(m5_exp));
+
+        /* [M6] */
+        static const uint8_t m6_exp[6] = { 0x0F, 0x8F, 0x78, 0x00, 0x00, 0x00 };
+        static const uint8_t m6_rep[6] = { 0x0F, 0x8D, 0x78, 0x00, 0x00, 0x00 };
+        cf_patch_bytes(0x00463414u, m6_exp, m6_rep, sizeof(m6_exp));
+    }
+
+    /*
+     * [R1..R4] Ranged & artillery fixes:
+     *   [R1] 0x0041DF09 & 0x0041DFC9: beschuss HP==0 off-by-one jg -> jge (ground & air)
+     *   [R2] 0x0041DE0B & 0x0041DF5C: preserve original [ebp+0x10] dmg across ground layer
+     *   [R3] 0x00463E46: get_combat_skill(uid, 2) reads global 0x5CF904 -> [ebp+0x8]
+     *   [R4] 0x00462D14: single-element unit (U+0x05 == 1) rear=0, flank=0 (fixes +6 bug)
+     */
+    if (GetPrivateProfileIntA("Fehlerbehebungen", "FernkampfBugsBeheben", 1, ini_path) != 0) {
+        /* [R1] */
+        static const uint8_t r1_exp[6] = { 0x0F, 0x8F, 0x15, 0x00, 0x00, 0x00 };
+        static const uint8_t r1_rep[6] = { 0x0F, 0x8D, 0x15, 0x00, 0x00, 0x00 };
+        cf_patch_bytes(0x0041DF09u, r1_exp, r1_rep, sizeof(r1_exp));
+        cf_patch_bytes(0x0041DFC9u, r1_exp, r1_rep, sizeof(r1_exp));
+
+        /* [R2] */
+        static const uint8_t r2a_exp[7] = { 0x89, 0x45, 0xF8, 0x83, 0x7D, 0x14, 0x02 };
+        static const uint8_t r2b_exp[10] = {
+            0x83, 0x7D, 0x10, 0x00,
+            0x0F, 0x8D, 0x1F, 0x00, 0x00, 0x00
+        };
+        if (cf_bytes_match((const uint8_t *)0x0041DE0Bu, r2a_exp, sizeof(r2a_exp)) &&
+            cf_bytes_match((const uint8_t *)0x0041DF5Cu, r2b_exp, sizeof(r2b_exp))) {
+            cf_install_jmp(0x0041DE0Bu, r2a_exp, sizeof(r2a_exp), (uintptr_t)&cf_beschuss_save_dmg_hook);
+            cf_install_jmp(0x0041DF5Cu, r2b_exp, sizeof(r2b_exp), (uintptr_t)&cf_beschuss_restore_dmg_hook);
+        }
+
+        /* [R3] */
+        static const uint8_t r3_exp[5] = { 0xA1, 0x04, 0xF9, 0x5C, 0x00 };
+        static const uint8_t r3_rep[5] = { 0x8B, 0x45, 0x08, 0x90, 0x90 };
+        cf_patch_bytes(0x00463E46u, r3_exp, r3_rep, sizeof(r3_exp));
+
+        /* [R4] */
+        static const uint8_t r4_exp[6] = { 0x66, 0xC7, 0x45, 0xEC, 0x01, 0x00 };
+        static const uint8_t r4_rep[6] = { 0x66, 0xC7, 0x45, 0xEC, 0x00, 0x00 };
+        cf_patch_bytes(0x00462D14u, r4_exp, r4_rep, sizeof(r4_exp));
+    }
+
+    /*
+     * [G1, G2, S1] Magic & potion fixes:
+     *   [G1] 0x0046AF76..0x0046AFA1 (43B): speed potion ap = max(ap, 48) instead of (uint8_t)(ap + bp*48)
+     *   [G2] 0x0046B8A5 (-12) & 0x004A4C34 (-18): effect 0x84d AP saturating subtraction (>= 0)
+     *   [S1] 0x00418745: clean else-if spell-failure mana deduction with >= 0 clamp
+     */
+    if (GetPrivateProfileIntA("Fehlerbehebungen", "MagieUndTrankBugsBeheben", 1, ini_path) != 0) {
+        /* [G1] */
+        static const uint8_t g1_exp[43] = {
+            0x8A, 0x8C, 0xC0, 0x3F, 0xC6, 0x56, 0x00,       /* mov cl, [eax+eax*8+0x56c63f] */
+            0xC1, 0xE1, 0x04,                               /* shl ecx, 4 */
+            0x8D, 0x04, 0x49,                               /* lea eax, [ecx+ecx*2] (bp*48!) */
+            0x8B, 0x4D, 0x08,                               /* mov ecx, [ebp+0x8] */
+            0x8D, 0x0C, 0x89,                               /* lea ecx, [ecx+ecx*4] */
+            0x33, 0xD2,                                     /* xor edx, edx */
+            0x8A, 0x94, 0xC9, 0xDB, 0xD5, 0x5C, 0x00,       /* mov dl, [ecx+ecx*8+0x5cd5db] */
+            0x03, 0xC2,                                     /* add eax, edx */
+            0x8B, 0x4D, 0x08,                               /* mov ecx, [ebp+0x8] */
+            0x8D, 0x0C, 0x89,                               /* lea ecx, [ecx+ecx*4] */
+            0x88, 0x84, 0xC9, 0xDB, 0xD5, 0x5C, 0x00        /* mov [ecx+ecx*8+0x5cd5db], al */
+        };
+        static const uint8_t g1_rep[43] = {
+            0x8B, 0x4D, 0x08,                               /* mov ecx, [ebp+0x8] */
+            0x8D, 0x0C, 0x89,                               /* lea ecx, [ecx+ecx*4] */
+            0x80, 0xBC, 0xC9, 0xDB, 0xD5, 0x5C, 0x00, 0x30, /* cmp byte ptr [ecx+ecx*8+0x5cd5db], 0x30 */
+            0x73, 0x08,                                     /* jae +8 (skip) */
+            0xC6, 0x84, 0xC9, 0xDB, 0xD5, 0x5C, 0x00, 0x30, /* mov byte ptr [ecx+ecx*8+0x5cd5db], 0x30 */
+            0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+            0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+            0x90, 0x90, 0x90, 0x90, 0x90
+        };
+        cf_patch_bytes(0x0046AF76u, g1_exp, g1_rep, sizeof(g1_exp));
+
+        /* [G2a] 0x0046B8A5 (-12) */
+        static const uint8_t g2a_exp[10] = {
+            0x8A, 0x8C, 0xC0, 0xDB, 0xD5, 0x5C, 0x00,
+            0x83, 0xE9, 0x0C
+        };
+        cf_install_jmp(0x0046B8A5u, g2a_exp, sizeof(g2a_exp), (uintptr_t)&cf_slow_ap_sub12_hook);
+
+        /* [G2b] 0x004A4C34 (-18) */
+        static const uint8_t g2b_exp[10] = {
+            0x8A, 0x8C, 0xC0, 0xDB, 0xD5, 0x5C, 0x00,
+            0x83, 0xE9, 0x12
+        };
+        cf_install_jmp(0x004A4C34u, g2b_exp, sizeof(g2b_exp), (uintptr_t)&cf_slow_ap_sub18_hook);
+
+        /* [S1] 0x00418745 */
+        static const uint8_t s1_exp[7] = {
+            0x83, 0xBD, 0xD8, 0xFE, 0xFF, 0xFF, 0x14        /* cmp dword ptr [ebp-0x128], 20 */
+        };
+        cf_install_jmp(0x00418745u, s1_exp, sizeof(s1_exp), (uintptr_t)&cf_spell_fail_mana_hook);
+    }
+}
