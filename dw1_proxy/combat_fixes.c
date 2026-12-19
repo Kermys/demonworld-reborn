@@ -307,6 +307,30 @@ __attribute__((naked)) static void cf_sl2_hit_nullcheck_hook(void) {
     );
 }
 
+/*
+ * [AI3] get_next_geg @ 0x00407839 & 0x00407879: loaded [ebp-0x48] (target_uid) instead of
+ * self_uid (int16_t [ebp+0x08]) when reading unit BP for pursuit/focus radius checks.
+ */
+__attribute__((naked)) static void cf_ai3_self_bp_hook1(void) {
+    __asm__ __volatile__(
+        "movswl 0x08(%%ebp), %%eax\n\t"
+        "movl %%eax, %%ecx\n\t"
+        "pushl $0x0040783E\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
+__attribute__((naked)) static void cf_ai3_self_bp_hook2(void) {
+    __asm__ __volatile__(
+        "movswl 0x08(%%ebp), %%eax\n\t"
+        "movl %%eax, %%edx\n\t"
+        "pushl $0x0040787E\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
 static void apply_dw1_combat_fixes(const char *ini_path) {
     /*
      * [M1] Broken SWAP macro in core melee resolver (0x00458B50): 20 no-op swaps in 7 blocks.
@@ -621,5 +645,31 @@ static void apply_dw1_combat_fixes(const char *ini_path) {
             0x0F, 0x84, 0x56, 0x01, 0x00, 0x00
         };
         cf_install_jmp(0x00401B8Bu, sl2_exp, sizeof(sl2_exp), (uintptr_t)&cf_sl2_hit_nullcheck_hook);
+    }
+
+    /*
+     * [AI3, AI7, AI8] Chapter 05 AI & Pathfinding bugfixes:
+     *   [AI3] 0x00407839 & 0x00407879: get_next_geg reads self_uid BP instead of target_uid BP
+     *   [AI7] 0x00405794, 0x00405827, 0x00405993: DO_C_UNIT/DO_UNIT_NEW check elem_count (+0x06) instead of race (+0x02)
+     *   [AI8] 0x004142E2: check_hex_ring_around_unit parity check test eax,eax -> test al,1
+     */
+    if (GetPrivateProfileIntA("Fehlerbehebungen", "KIBugsBeheben", 1, ini_path) != 0) {
+        /* [AI3] */
+        static const uint8_t ai3a_exp[5] = { 0x8B, 0x45, 0xB8, 0x8B, 0xC8 }; /* mov eax,[ebp-0x48]; mov ecx,eax */
+        static const uint8_t ai3b_exp[5] = { 0x8B, 0x45, 0xB8, 0x8B, 0xD0 }; /* mov eax,[ebp-0x48]; mov edx,eax */
+        cf_install_jmp(0x00407839u, ai3a_exp, sizeof(ai3a_exp), (uintptr_t)&cf_ai3_self_bp_hook1);
+        cf_install_jmp(0x00407879u, ai3b_exp, sizeof(ai3b_exp), (uintptr_t)&cf_ai3_self_bp_hook2);
+
+        /* [AI7] */
+        static const uint8_t ai7_exp[7] = { 0x8A, 0x8C, 0xC0, 0x2A, 0xC6, 0x56, 0x00 };
+        static const uint8_t ai7_rep[7] = { 0x8A, 0x8C, 0xC0, 0x2E, 0xC6, 0x56, 0x00 };
+        cf_patch_bytes(0x00405794u, ai7_exp, ai7_rep, sizeof(ai7_exp));
+        cf_patch_bytes(0x00405827u, ai7_exp, ai7_rep, sizeof(ai7_exp));
+        cf_patch_bytes(0x00405993u, ai7_exp, ai7_rep, sizeof(ai7_exp));
+
+        /* [AI8] */
+        static const uint8_t ai8_exp[8] = { 0x85, 0xC0, 0x0F, 0x84, 0x0C, 0x00, 0x00, 0x00 };
+        static const uint8_t ai8_rep[8] = { 0xA8, 0x01, 0x0F, 0x84, 0x0C, 0x00, 0x00, 0x00 };
+        cf_patch_bytes(0x004142E2u, ai8_exp, ai8_rep, sizeof(ai8_exp));
     }
 }

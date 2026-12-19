@@ -96,3 +96,13 @@ Dieses Dokument protokolliert alle durch Reverse Engineering in `dw1.exe` (v1.31
 |---|---|---|---|---|
 | **`[SL1]`** | **Kritisch** | `0x0044C2CA` | `hazard_map` (`0x56C61C`) und `fog_map` (`0x5EF860`) wurden bei Kartengrößenwechsel nicht freigegeben/reallokiert/genullt → **Heap-Buffer-Overflow** beim Laden einer größeren Karte. | `SaveLoadBugsBeheben` |
 | **`[SL2]`** | **Hoch** | `0x00401B8B` | `update_highscore_file` prüfte nur das Lese-Handle (`[ebp-0x414]`), nicht aber das Schreib-Handle (`[ebp-0x410]`) für `hi.t` → NULL-Pointer-Absturz in `fputs`. | `SaveLoadBugsBeheben` |
+
+---
+
+## 8. Kapitel 05 – KI-Engine & Pfadfindung (`combat_fixes.c`)
+
+| ID | Schwere | VA in `dw1.exe` | Originalfehler (1997) | INI-Schalter |
+|---|---|---|---|---|
+| **`[AI3]`** | **Hoch** | `0x00407839`, `0x00407879` | `get_next_geg` las `target_uid` (`[ebp-0x48]`) statt `self_uid` (`[ebp+0x08]`) für den BP-Radius-Check → langsame KI jagte schnelle Kavallerie, schnelle KI unterschätzte eigene Reichweite. | `KIBugsBeheben` |
+| **`[AI7]`** | Mittel | `0x00405794`, `0x00405827`, `0x00405993` | `DO_C_UNIT`, `DO_UNIT_NEW` und `DO_C_UNIT_NEW` prüften `U+0x02` (`race`) statt `U+0x06` (`elem_count`) > 0 → tote Einheiten wurden als aktiv gewertet. | `KIBugsBeheben` |
+| **`[AI8]`** | Mittel | `0x004142E2` | `check_hex_ring_around_unit` prüfte `elem.dy != 0` statt `elem.dy & 1` → bei geradem `dy != 0` auf ungeraden Zeilen um 1 Hex verschobene Ring-Treffer. | `KIBugsBeheben` |
