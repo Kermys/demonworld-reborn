@@ -118,3 +118,17 @@ Dieses Dokument protokolliert alle durch Reverse Engineering in `dw1.exe` (v1.31
 | **`[UI3]`** | **Hoch** | `0x0049AF0B`, `0x0049AF4D` | Falsche RGB565-LSB-Maske `0x0861` statt `0x0821` löschte beim 16-Bit-Alpha-Blending/Schatten ein zusätzliches Grün-Bit (Grünstich/Banding). | `GrafikRendererBugsBeheben` |
 | **`[UI5]`** | **Hoch** | `0x004C132B` | Off-by-One (`jge` statt `jg`) beim Kopieren der RGB555-Sprite-Palette in `alpha_blit` (+2 B Überlesefehler). | `GrafikRendererBugsBeheben` |
 | **`[UI9]`** | Mittel | `0x0047DD95` | Off-by-One (`jg` statt `jge`) bei der 30.000-Slot-Grenze im Sprite-Cache. | `GrafikRendererBugsBeheben` |
+
+---
+
+## 10. Kapitel 07 – Szenario-Scripts & Sieg-/Niederlagen-Logik (`combat_fixes.c`)
+
+| ID | Schwere | VA in `dw1.exe` | Originalfehler (1997) | INI-Schalter |
+|---|---|---|---|---|
+| **`[SC1]`** | **Hoch** | `0x004B232C` | Script-Opcode `0x28` setzte `found_uid = 1` statt Schleifenindex `i` (`[ebp-0x14]`). | `SzenarioScriptBugsBeheben` |
+| **`[SC2]`** | **Kritisch** | `0x004B26AA` | Script-Opcode `0x2C` hatte ein invertiertes `strcmp` (`je` statt `jne`) → wählte erste nicht-passende Einheit als Missionsziel. | `SzenarioScriptBugsBeheben` |
+| **`[SC9]`** | Mittel | `0x004B6E83` | `eval_victory_defeat` prüfte `0x816` doppelt statt `0x817`. | `SzenarioScriptBugsBeheben` |
+| **`[SC10]`** | **Kritisch** | `0x004B88D8` (3×) | Sieg-Bedingung `0x80` las `0x4F982C` statt `0x4F9830` (zweites Struktur-Ziel war komplett kaputt). | `SzenarioScriptBugsBeheben` |
+| **`[SC11]`** | **Kritisch** | `0x004B8A4B` (3×) | Niederlagen-Bedingung `0x80` las `0x4F98B4` statt `0x4F98B8`. | `SzenarioScriptBugsBeheben` |
+| **`[SC12]`** | **Kritisch** | `0x004B8D80` (5×) | Sieg-Bedingung `0x200` las `0x4F9828` statt `0x4F9838` (Zielbereichs-Siegbedingung unbrauchbar). | `SzenarioScriptBugsBeheben` |
+| **`[SC13]`** | **Kritisch** | `0x004B8F60` (5×) | Niederlagen-Bedingung `0x200` las `0x4F98B0` statt `0x4F98C0`. | `SzenarioScriptBugsBeheben` |

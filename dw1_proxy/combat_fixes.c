@@ -714,4 +714,61 @@ static void apply_dw1_combat_fixes(const char *ini_path) {
         static const uint8_t ui9_rep[6] = { 0x0F, 0x8D, 0x6F, 0x00, 0x00, 0x00 };
         cf_patch_bytes(0x0047DD95u, ui9_exp, ui9_rep, sizeof(ui9_exp));
     }
+
+    /*
+     * [SC1, SC2, SC9, SC10, SC11, SC12, SC13] Chapter 07 Scenario Script & Victory/Defeat fixes:
+     *   [SC1]  0x004B232C: Op 0x28 sets found_uid = i ([ebp-0x14]) instead of hardcoded 1
+     *   [SC2]  0x004B26AA: Op 0x2C inverted strcmp je -> jne
+     *   [SC9]  0x004B6E83: duplicate 0x816 check -> 0x817
+     *   [SC10] 0x004B88D8/F0/90B: Win 0x80 reads 0x4F9830 instead of 0x4F982C (3x)
+     *   [SC11] 0x004B8A4B/63/7E:  Lose 0x80 reads 0x4F98B8 instead of 0x4F98B4 (3x)
+     *   [SC12] 0x004B8D80/94/AC/C7/E2: Win 0x200 reads 0x4F9838 instead of 0x4F9828 (5x)
+     *   [SC13] 0x004B8F60/74/8C/A7/C2: Lose 0x200 reads 0x4F98C0 instead of 0x4F98B0 (5x)
+     */
+    if (GetPrivateProfileIntA("Fehlerbehebungen", "SzenarioScriptBugsBeheben", 1, ini_path) != 0) {
+        /* [SC1] */
+        static const uint8_t sc1_exp[7] = { 0xC7, 0x45, 0xF8, 0x01, 0x00, 0x00, 0x00 };
+        static const uint8_t sc1_rep[7] = { 0x8B, 0x45, 0xEC, 0x89, 0x45, 0xF8, 0x90 };
+        cf_patch_bytes(0x004B232Cu, sc1_exp, sc1_rep, sizeof(sc1_exp));
+
+        /* [SC2] */
+        static const uint8_t sc2_exp[8] = { 0x85, 0xC0, 0x0F, 0x84, 0x0B, 0x00, 0x00, 0x00 };
+        static const uint8_t sc2_rep[8] = { 0x85, 0xC0, 0x0F, 0x85, 0x0B, 0x00, 0x00, 0x00 };
+        cf_patch_bytes(0x004B26AAu, sc2_exp, sc2_rep, sizeof(sc2_exp));
+
+        /* [SC9] */
+        static const uint8_t sc9_exp[5] = { 0x3D, 0x16, 0x08, 0x00, 0x00 };
+        static const uint8_t sc9_rep[5] = { 0x3D, 0x17, 0x08, 0x00, 0x00 };
+        cf_patch_bytes(0x004B6E83u, sc9_exp, sc9_rep, sizeof(sc9_exp));
+
+        /* [SC10] */
+        static const uint8_t sc10_exp[7] = { 0x8B, 0x04, 0xC5, 0x2C, 0x98, 0x4F, 0x00 };
+        static const uint8_t sc10_rep[7] = { 0x8B, 0x04, 0xC5, 0x30, 0x98, 0x4F, 0x00 };
+        static const uintptr_t sc10_addrs[3] = { 0x004B88D8u, 0x004B88F0u, 0x004B890Bu };
+        for (int i = 0; i < 3; ++i) cf_patch_bytes(sc10_addrs[i], sc10_exp, sc10_rep, sizeof(sc10_exp));
+
+        /* [SC11] */
+        static const uint8_t sc11_exp[7] = { 0x8B, 0x04, 0xC5, 0xB4, 0x98, 0x4F, 0x00 };
+        static const uint8_t sc11_rep[7] = { 0x8B, 0x04, 0xC5, 0xB8, 0x98, 0x4F, 0x00 };
+        static const uintptr_t sc11_addrs[3] = { 0x004B8A4Bu, 0x004B8A63u, 0x004B8A7Eu };
+        for (int i = 0; i < 3; ++i) cf_patch_bytes(sc11_addrs[i], sc11_exp, sc11_rep, sizeof(sc11_exp));
+
+        /* [SC12] */
+        static const uint8_t sc12a_exp[8] = { 0x83, 0x3C, 0xC5, 0x28, 0x98, 0x4F, 0x00, 0x00 };
+        static const uint8_t sc12a_rep[8] = { 0x83, 0x3C, 0xC5, 0x38, 0x98, 0x4F, 0x00, 0x00 };
+        cf_patch_bytes(0x004B8D80u, sc12a_exp, sc12a_rep, sizeof(sc12a_exp));
+        static const uint8_t sc12b_exp[7] = { 0x8B, 0x04, 0xC5, 0x28, 0x98, 0x4F, 0x00 };
+        static const uint8_t sc12b_rep[7] = { 0x8B, 0x04, 0xC5, 0x38, 0x98, 0x4F, 0x00 };
+        static const uintptr_t sc12b_addrs[4] = { 0x004B8D94u, 0x004B8DACu, 0x004B8DC7u, 0x004B8DE2u };
+        for (int i = 0; i < 4; ++i) cf_patch_bytes(sc12b_addrs[i], sc12b_exp, sc12b_rep, sizeof(sc12b_exp));
+
+        /* [SC13] */
+        static const uint8_t sc13a_exp[8] = { 0x83, 0x3C, 0xC5, 0xB0, 0x98, 0x4F, 0x00, 0x00 };
+        static const uint8_t sc13a_rep[8] = { 0x83, 0x3C, 0xC5, 0xC0, 0x98, 0x4F, 0x00, 0x00 };
+        cf_patch_bytes(0x004B8F60u, sc13a_exp, sc13a_rep, sizeof(sc13a_exp));
+        static const uint8_t sc13b_exp[7] = { 0x8B, 0x04, 0xC5, 0xB0, 0x98, 0x4F, 0x00 };
+        static const uint8_t sc13b_rep[7] = { 0x8B, 0x04, 0xC5, 0xC0, 0x98, 0x4F, 0x00 };
+        static const uintptr_t sc13b_addrs[4] = { 0x004B8F74u, 0x004B8F8Cu, 0x004B8FA7u, 0x004B8FC2u };
+        for (int i = 0; i < 4; ++i) cf_patch_bytes(sc13b_addrs[i], sc13b_exp, sc13b_rep, sizeof(sc13b_exp));
+    }
 }
