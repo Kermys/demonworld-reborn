@@ -87,3 +87,12 @@ Dieses Dokument protokolliert alle durch Reverse Engineering in `dw1.exe` (v1.31
 | **`[MT5]`** | **Hoch** | `0x0049FA4F` | `calc_step_move_cost` las globale `0x5EF724` statt Argument `uid` (`[ebp+0x10]`) → 15 von 16 Aufrufern nutzten den `move_type` einer fremden Einheit. | `MoralFormationGelaendeBeheben` |
 | **`[MT7]`** | Mittel | `0x004A51BD` | `check_hex_hazard_damage` übergab Spell-ID `0x88F` statt `elem_id` (`[ebp-0x04]`) an `chck_effx`. | `MoralFormationGelaendeBeheben` |
 | **`[MT9]`** | Mittel | `0x004F833C` | Karree Stufe 3 Slot `[14]` hatte doppelte Koordinate `(1, 2)` wie Slot `[12]` statt fehlendem Innenring-Hex `(2, 1)`. | `MoralFormationGelaendeBeheben` |
+
+---
+
+## 7. Phase 4 – Save/Load & Stabilität (`combat_fixes.c`)
+
+| ID | Schwere | VA in `dw1.exe` | Originalfehler (1997) | INI-Schalter |
+|---|---|---|---|---|
+| **`[SL1]`** | **Kritisch** | `0x0044C2CA` | `hazard_map` (`0x56C61C`) und `fog_map` (`0x5EF860`) wurden bei Kartengrößenwechsel nicht freigegeben/reallokiert/genullt → **Heap-Buffer-Overflow** beim Laden einer größeren Karte. | `SaveLoadBugsBeheben` |
+| **`[SL2]`** | **Hoch** | `0x00401B8B` | `update_highscore_file` prüfte nur das Lese-Handle (`[ebp-0x414]`), nicht aber das Schreib-Handle (`[ebp-0x410]`) für `hi.t` → NULL-Pointer-Absturz in `fputs`. | `SaveLoadBugsBeheben` |

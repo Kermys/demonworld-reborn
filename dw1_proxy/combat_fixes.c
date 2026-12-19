@@ -257,6 +257,56 @@ __attribute__((naked)) static void cf_heal_potion_hook(void) {
     );
 }
 
+/*
+ * [SL1] load_gam @ 0x0044C2CA: hazard_map (0x56C61C) and fog_map (0x5EF860) were never
+ * freed/reallocated/zeroed on map-size change (heap buffer overflow on larger maps).
+ */
+uint32_t __cdecl cf_sl1_reallocate_maps(void) {
+    HANDLE hHeap = *(HANDLE *)0x004F9D04u;
+    uint32_t tiles = *(uint32_t *)0x005CF91Cu;
+    if (hHeap && tiles > 0u && tiles < 0x1000000u) {
+        void **p_hazard = (void **)0x0056C61Cu;
+        void **p_fog    = (void **)0x005EF860u;
+        if (*p_hazard) HeapFree(hHeap, 0, *p_hazard);
+        *p_hazard = HeapAlloc(hHeap, HEAP_ZERO_MEMORY, tiles);
+        if (*p_fog) HeapFree(hHeap, 0, *p_fog);
+        *p_fog = HeapAlloc(hHeap, HEAP_ZERO_MEMORY, tiles);
+    }
+    return tiles;
+}
+
+__attribute__((naked)) static void cf_sl1_maps_hook(void) {
+    __asm__ __volatile__(
+        "pushl %%ecx\n\t"
+        "pushl %%edx\n\t"
+        "call _cf_sl1_reallocate_maps\n\t"
+        "popl %%edx\n\t"
+        "popl %%ecx\n\t"
+        "pushl $0x0044C2CF\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
+/*
+ * [SL2] update_highscore_file @ 0x00401B8B: check both read handle [ebp-0x414] and
+ * write handle [ebp-0x410] for NULL before entering fputs loop.
+ */
+__attribute__((naked)) static void cf_sl2_hit_nullcheck_hook(void) {
+    __asm__ __volatile__(
+        "cmpl $0, -0x414(%%ebp)\n\t"
+        "je 1f\n\t"
+        "cmpl $0, -0x410(%%ebp)\n\t"
+        "je 1f\n\t"
+        "pushl $0x00401B98\n\t"
+        "ret\n\t"
+        "1:\n\t"
+        "pushl $0x00401CEE\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
 static void apply_dw1_combat_fixes(const char *ini_path) {
     /*
      * [M1] Broken SWAP macro in core melee resolver (0x00458B50): 20 no-op swaps in 7 blocks.
@@ -555,5 +605,21 @@ static void apply_dw1_combat_fixes(const char *ini_path) {
         static const uint8_t mt9_exp[6] = { 0x01, 0x00, 0x02, 0x00, 0x02, 0x00 };
         static const uint8_t mt9_rep[6] = { 0x02, 0x00, 0x01, 0x00, 0x02, 0x00 };
         cf_patch_bytes(0x004F833Cu, mt9_exp, mt9_rep, sizeof(mt9_exp));
+    }
+
+    /*
+     * [SL1, SL2] Phase 4 Save/Load stability fixes:
+     *   [SL1] 0x0044C2CA: reallocate & zero hazard_map (0x56C61C) + fog_map (0x5EF860) on map load
+     *   [SL2] 0x00401B8B: check both read [ebp-0x414] & write [ebp-0x410] handles for hi.t
+     */
+    if (GetPrivateProfileIntA("Fehlerbehebungen", "SaveLoadBugsBeheben", 1, ini_path) != 0) {
+        static const uint8_t sl1_exp[5] = { 0xA1, 0x1C, 0xF9, 0x5C, 0x00 };
+        cf_install_jmp(0x0044C2CAu, sl1_exp, sizeof(sl1_exp), (uintptr_t)&cf_sl1_maps_hook);
+
+        static const uint8_t sl2_exp[13] = {
+            0x83, 0xBD, 0xEC, 0xFB, 0xFF, 0xFF, 0x00,
+            0x0F, 0x84, 0x56, 0x01, 0x00, 0x00
+        };
+        cf_install_jmp(0x00401B8Bu, sl2_exp, sizeof(sl2_exp), (uintptr_t)&cf_sl2_hit_nullcheck_hook);
     }
 }
