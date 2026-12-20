@@ -537,6 +537,44 @@ static LONG WINAPI kp_k18_reg_set_value_ex_a(
 }
 
 /* ============================================================================
+ * [K19] Real-time QueryPerformanceFrequency() video/scene timer @ 0x00414D73
+ * Original Kampagne.exe hardcoded 0x1D1EB (119,275 = 1997 PIT 1.193 MHz / 10).
+ * On Win10/11 (QPC = 10 MHz), 0x00AD09D8 ticks 8.38x too fast, cutting off
+ * Kaiser & story movies prematurely before they finish!
+ * ============================================================================ */
+static LARGE_INTEGER g_k19_qpc_freq;
+
+void __cdecl kp_k19_update_qpc_timer(void) {
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    *(LARGE_INTEGER *)0x004D8F98u = now;
+
+    if (g_k19_qpc_freq.QuadPart <= 0) {
+        if (!QueryPerformanceFrequency(&g_k19_qpc_freq) || g_k19_qpc_freq.QuadPart <= 0) {
+            g_k19_qpc_freq.QuadPart = 1192750LL;
+        }
+    }
+
+    LARGE_INTEGER start = *(const LARGE_INTEGER *)0x004F2D88u;
+    int64_t diff = now.QuadPart - start.QuadPart;
+    if (diff < 0) diff = 0;
+
+    uint32_t ticks = (uint32_t)(((uint64_t)diff * 10ULL) / (uint64_t)g_k19_qpc_freq.QuadPart);
+    *(uint32_t *)0x00AD09D8u = ticks;
+}
+
+__attribute__((naked)) static void kp_k19_qpc_hook(void) {
+    __asm__ __volatile__(
+        "pushal\n\t"
+        "call _kp_k19_update_qpc_timer\n\t"
+        "popal\n\t"
+        "pushl $0x00414D97\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
+/* ============================================================================
  * [K11] RESET handler: restore DW_STARTARMEE (0x00AD0F74) as well as NACHSCHUB
  * ============================================================================ */
 __attribute__((naked)) static void kp_k11_reset_hook(void) {
@@ -1124,6 +1162,18 @@ static void apply_kampagne_fixes(const char *ini_path) {
         if (kp_install_jmp(0x00401987u, k17b_load_exp, sizeof(k17b_load_exp), (uintptr_t)&kp_k17b_load_hook) &&
             kp_patch_bytes(0x00401AB6u, k17b_free_exp, k17b_free_nop, sizeof(k17b_free_nop))) {
             kp_log("[K17b] lsdll.dll Handle-Caching in add_unit_from_db aktiv.");
+            ++applied;
+        }
+    }
+
+    /* [K19] Real-time QueryPerformanceFrequency() timer for story/intro videos (replaces 0x1D1EB) */
+    {
+        static const uint8_t k19_exp[11] = {
+            0x68, 0x98, 0x8F, 0x4D, 0x00,
+            0xFF, 0x15, 0x70, 0x36, 0x00, 0x01
+        };
+        if (kp_install_jmp(0x00414D73u, k19_exp, sizeof(k19_exp), (uintptr_t)&kp_k19_qpc_hook)) {
+            kp_log("[K19] QPC-Echtzeit-Timer fuer Videoszenen aktiv (0x00414D73).");
             ++applied;
         }
     }
