@@ -34,6 +34,8 @@
  *   - [I15d] 0x888 dur-- quirk (0x00426881): shared verbatim with dw1.exe; kept unchanged.
  */
 
+#include "../common/portable_reg.h"
+
 #ifndef ISOG_GMHE_FLAG_PIN
 #define ISOG_GMHE_FLAG_PIN          0x00000001u
 #endif
@@ -461,6 +463,12 @@ static void apply_isog_fixes(HINSTANCE hinst, const char *ini_path) {
             lp_log("[I15a] CD-1-Abfrage beim Beenden uebersprungen (0x0041836A).");
             ++applied;
         }
+    }
+
+    /* [Portable] Registry-free virtualization for Isog.exe (ADVAPI32 IAT 0x00544350..0x0054435C) */
+    if (portable_reg_init(ini_path, 0u, 0x00544354u, 0x00544350u, 0x00544358u, 0x0054435Cu)) {
+        lp_log("[Portable] Registry-freier Modus fuer Isog.exe aktiv (dw1_registry.ini).");
+        ++applied;
     }
 
     char summary[64];

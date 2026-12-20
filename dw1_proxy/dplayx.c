@@ -19,6 +19,7 @@ static char g_undo_path[MAX_PATH] = ".\\undo.hex";
 static char g_temp_path[MAX_PATH] = ".\\temp.000";
 static char g_hi_path[MAX_PATH]   = ".\\hi.t";
 
+#include "../common/portable_reg.h"
 #include "audio_engine.c"
 #include "combat_fixes.c"
 
@@ -930,6 +931,7 @@ static void apply_dw1_patches(void) {
      * and Unit-Sound-Slot-6 copy-paste loader fix (@ 0x0043C12E).
      */
     audio_engine_init(g_ini_path);
+    portable_reg_init(g_ini_path, 0x006084B8u, 0x006084BCu, 0x006084B4u, 0x006084B0u, 0x006084C0u);
     apply_dw1_combat_fixes(g_ini_path);
 }
 

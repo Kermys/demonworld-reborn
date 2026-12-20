@@ -1037,8 +1037,15 @@ static void apply_kampagne_fixes(const char *ini_path) {
         }
     }
 
-    /* [K9a] RegOpenKeyExA(KEY_READ) before RegCreateKeyExA on HKLM read/init paths */
-    if (GetPrivateProfileIntA("Kampagne", "RegistryReadAccessBeheben", 1, ini_path) != 0) {
+    /* [Portable] Registry-free virtualization (dw1_registry.ini + dynamic game_dir paths) */
+    int portable_on = portable_reg_init(ini_path, 0u, 0x01003524u, 0x01003518u, 0x01003520u, 0x0100351Cu);
+    if (portable_on) {
+        kp_log("[Portable] Registry-freier Modus aktiv (dw1_registry.ini).");
+        ++applied;
+    }
+
+    /* [K9a] RegOpenKeyExA(KEY_READ) before RegCreateKeyExA on HKLM read/init paths (only if PortableModus=0) */
+    if (!portable_on && GetPrivateProfileIntA("Kampagne", "RegistryReadAccessBeheben", 1, ini_path) != 0) {
         HMODULE advapi = GetModuleHandleA("advapi32.dll");
         if (!advapi) advapi = LoadLibraryA("advapi32.dll");
         if (advapi) {

@@ -205,6 +205,7 @@ MAKE_THUNK(37)
 MAKE_THUNK(38)
 MAKE_THUNK(39)
 
+#include "../common/portable_reg.h"
 #include "kampagne_fixes.c"
 
 BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {

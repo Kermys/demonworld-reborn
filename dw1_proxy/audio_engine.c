@@ -32,9 +32,9 @@
 #define AE_LOGIC_CHANNELS    20      /* Original dw1.exe mixer channel count (0x14) */
 #define AE_POOL_START        16      /* One-shot SFX pool: voices 16..63 (48 voices) */
 #define AE_SPATIAL_SLOTS     4       /* Tracked realtime spatial channels 0..3 */
-#define AE_NUM_WAVE_BUFS     8
+#define AE_NUM_WAVE_BUFS     4       /* 4 x 512 frames @ 44.1 kHz = 46.4 ms (was 371.5 ms!) */
 #define AE_MAX_FRAMES_BUF    2048    /* Matches dw1.exe 0x800 stereo frames cap */
-#define AE_DEFAULT_FRAMES    1024    /* 23.2 ms @ 44.1 kHz, 46.4 ms @ 22.05 kHz */
+#define AE_DEFAULT_FRAMES    512     /* 11.6 ms/buf @ 44.1 kHz */
 #define AE_HASH_CAP          4096    /* Power of 2, handles 1365+ loaded sounds easily */
 #define AE_WAV_CACHE_CAP     256     /* Cached decoded WAV overrides */
 #define AE_NEG_CACHE_CAP     2048    /* Negative cache (sound IDs without .wav file) */
@@ -832,7 +832,7 @@ static DWORD WINAPI ae_audio_thread_proc(LPVOID param) {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
 
     while (InterlockedCompareExchange(&g_ae_running, 0, 0) != 0) {
-        WaitForSingleObject(g_ae_event, 50);
+        WaitForSingleObject(g_ae_event, 20);
         if (InterlockedCompareExchange(&g_ae_running, 0, 0) == 0) break;
         if (!g_ae_hWaveOut) break;
 
@@ -893,10 +893,10 @@ static int __cdecl ae_hook_audio_init(int sample_rate, int frames_per_buf) {
     g_ae_orig_rate = sample_rate;
     if (g_ae_cfg_44k) {
         g_ae_out_rate = 44100;
-        g_ae_frames_per_buf = (sample_rate == 22050) ? 2048u : 1024u;
+        g_ae_frames_per_buf = 512u; /* 4 x 512 = 46.4 ms total latency (original was 371.5 ms!) */
     } else {
         g_ae_out_rate = sample_rate;
-        uint32_t f = (uint32_t)(frames_per_buf & ~1);
+        uint32_t f = (sample_rate >= 22050) ? 256u : (uint32_t)(frames_per_buf & ~1);
         if (f == 0) f = AE_DEFAULT_FRAMES;
         if (f > AE_MAX_FRAMES_BUF) f = AE_MAX_FRAMES_BUF;
         g_ae_frames_per_buf = f;
