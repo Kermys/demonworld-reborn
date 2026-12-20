@@ -516,6 +516,27 @@ static LONG WINAPI kp_k9_reg_open_read_or_create(
 }
 
 /* ============================================================================
+ * [K18] RegSetValueExA REG_SZ cbData=4 truncation fix (0x0040BA29 + 8 init sites)
+ * Original Kampagne.exe passed sizeof(char*) = 4 as cbData for REG_SZ values
+ * (e.g. DW_HEX_LEVEL = "1_a_1.dhx" -> truncated to "1_a_" on WinNT/10/11!).
+ * ============================================================================ */
+typedef LONG (WINAPI *reg_set_value_ex_a_fn)(HKEY, LPCSTR, DWORD, DWORD, const BYTE *, DWORD);
+static reg_set_value_ex_a_fn g_reg_set_value_ex_a = NULL;
+
+static LONG WINAPI kp_k18_reg_set_value_ex_a(
+    HKEY hKey, LPCSTR lpValueName, DWORD reserved, DWORD dwType,
+    const BYTE *lpData, DWORD cbData)
+{
+    if ((dwType == REG_SZ || dwType == REG_EXPAND_SZ) && lpData != NULL && cbData == 4u) {
+        cbData = (DWORD)lstrlenA((LPCSTR)lpData) + 1u;
+    }
+    if (g_reg_set_value_ex_a != NULL) {
+        return g_reg_set_value_ex_a(hKey, lpValueName, reserved, dwType, lpData, cbData);
+    }
+    return ERROR_ACCESS_DENIED;
+}
+
+/* ============================================================================
  * [K11] RESET handler: restore DW_STARTARMEE (0x00AD0F74) as well as NACHSCHUB
  * ============================================================================ */
 __attribute__((naked)) static void kp_k11_reset_hook(void) {
@@ -1003,6 +1024,24 @@ static void apply_kampagne_fixes(const char *ini_path) {
             if (ok_reg > 0) {
                 kp_log("[K9a] RegOpenKeyExA(KEY_READ)-Fallback aktiv (8 Stellen).");
                 ++applied;
+            }
+        }
+
+        /* [K18] Fix REG_SZ cbData=4 truncation (DW_HEX_LEVEL "1_a_1.dhx" -> "1_a_") via IAT 0x01003520 */
+        if (advapi) {
+            g_reg_set_value_ex_a = (reg_set_value_ex_a_fn)(uintptr_t)GetProcAddress(advapi, "RegSetValueExA");
+            if (g_reg_set_value_ex_a != NULL) {
+                uintptr_t *iat_slot = (uintptr_t *)0x01003520u;
+                MEMORY_BASIC_INFORMATION mbi;
+                if (VirtualQuery(iat_slot, &mbi, sizeof(mbi)) && mbi.State == MEM_COMMIT) {
+                    DWORD old_prot = 0, dummy = 0;
+                    if (VirtualProtect(iat_slot, sizeof(uintptr_t), PAGE_READWRITE, &old_prot)) {
+                        *iat_slot = (uintptr_t)&kp_k18_reg_set_value_ex_a;
+                        VirtualProtect(iat_slot, sizeof(uintptr_t), old_prot, &dummy);
+                        kp_log("[K18] RegSetValueExA REG_SZ cbData=4 Fix aktiv (IAT 0x01003520).");
+                        ++applied;
+                    }
+                }
             }
         }
     }

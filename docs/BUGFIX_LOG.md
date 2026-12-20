@@ -179,6 +179,7 @@ Dieses Dokument protokolliert alle durch Reverse Engineering in `dw1.exe` (v1.31
 | **`[K16]`** | Niedrig / Mittel | `0x0040F129` | `scr_fgets` prüfte den Rückgabewert von `fgets` erst nach der XOR-`0xFF`-Schleife und invertierte bei EOF den veralteten Zeilenpuffer. Gibt bei `NULL` sofort `NULL` zurück. | `ScriptTrimUndKarteBeheben` |
 | **`[K17a]`** | Niedrig / Mittel | `0x0040176D` | `load_ein_wrap` prüfte `g_ext_hdr_ptr` (`0x00458A30`) und `g_ext_hdr_len` (`0x00458A34`) vor `memcpy` nicht auf `NULL`/`0`. Überspringt `memcpy` sicher bei `NULL`/`0`. | `LsdllGuardUndCacheAktiv` |
 | **`[K17b]`** | Niedrig / Mittel | `0x00401987`, `0x00401AB6` | `add_unit_from_db` rief für jede einzelne `UNIT`-Zeile (337×) `LoadLibraryA("lsdll.dll")` + `FreeLibrary` auf. Cached das `lsdll.dll`-Handle bis `DLL_PROCESS_DETACH`. | `LsdllGuardUndCacheAktiv` |
+| **`[K18]`** | **Kritisch** | IAT `0x01003520` (`0x0040BA29` + 8 Init-Sites) | **Win10/11-String-Abschneidung in `RegSetValueExA` (`cbData = 4`):** `Kampagne.exe` übergab für `REG_SZ`-Werte (`DW_HEX_LEVEL` u. a.) `sizeof(char*) = 4` statt `strlen + 1`. Unter Win95/98 wurde `cbData` ignoriert, unter WinNT/10/11 wurde `"1_a_1.dhx"` auf `"1_a_"` abgeschnitten → `dw1.exe` meldete `Windows Fehler:2`. IAT-Hook korrigiert `cbData = lstrlenA(lpData) + 1` für `REG_SZ`/`REG_EXPAND_SZ`. | `RegistryReadAccessBeheben` |
 
 ### Bewusst übersprungene Einträge
 
