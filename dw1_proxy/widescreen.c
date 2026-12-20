@@ -78,6 +78,9 @@ static int      g_ws_in_zoom        = 0;
 static DWORD    g_ws_last_zoom_tick = 0;
 
 static int      g_ws_hide_border    = 1;
+
+static void combat_hud_draw_16bit(void);
+static void combat_hud_toggle(void);
 static int      g_ws_hud_scale_cfg  = 0; /* 0 = Auto (2x at >= 2560, 3x at >= 3840), 1..3 = forced */
 static int      g_ws_mm_scale_cfg   = 0; /* 0 = Auto (2x @ 1080p, 3x @ 1440p, 4x @ 4K), 1..6 = forced */
 static int      g_ws_fs_scale       = 1;
@@ -354,6 +357,7 @@ void __cdecl ws_draw_hourglass_scaled(int32_t x, int32_t y, const uint8_t *sprit
     if (!sprite) return;
     int32_t scale = ws_get_hud_scale();
     ws_blit_sprite16_scaled(x, y, sprite, scale, 0);
+    combat_hud_draw_16bit();
 }
 
 void __cdecl ws_draw_compass_scaled(int32_t x, int32_t y, const uint8_t *sprite) {
@@ -842,6 +846,9 @@ static LRESULT CALLBACK ws_wndproc_hook(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         if (ws_handle_mousewheel(hwnd, wParam)) {
             return 0;
         }
+    } else if (msg == 0x0100u && wParam == 0x78u) { /* WM_KEYDOWN + VK_F9 */
+        combat_hud_toggle();
+        return 0;
     }
     return g_ws_orig_wndproc(hwnd, msg, wParam, lParam);
 }
