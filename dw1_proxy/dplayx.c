@@ -22,6 +22,7 @@ static char g_hi_path[MAX_PATH]   = ".\\hi.t";
 #include "../common/portable_reg.h"
 #include "audio_engine.c"
 #include "combat_fixes.c"
+#include "widescreen.c"
 
 /* Real dplayx.dll function pointers (loaded lazily or at DllMain) */
 void *g_fn_ord1 = NULL; /* DirectPlayCreate */
@@ -933,6 +934,7 @@ static void apply_dw1_patches(void) {
     audio_engine_init(g_ini_path);
     portable_reg_init(g_ini_path, 0x006084B8u, 0x006084BCu, 0x006084B4u, 0x006084B0u, 0x006084C0u);
     apply_dw1_combat_fixes(g_ini_path);
+    apply_dw1_widescreen(g_ini_path);
 }
 
 BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
