@@ -618,8 +618,23 @@ static int g_ae_cfg_ext_ch     = 1;
 static int g_ae_cfg_stereo     = 1;
 static int g_ae_cfg_44k        = 1;
 static int g_ae_cfg_slot6_fix  = 1;
+static int g_ae_cfg_log        = 0;
 
 static char g_ae_sounds_dir[MAX_PATH] = ".\\sounds";
+static char g_ae_log_path[MAX_PATH]   = ".\\dw1_audio.log";
+static int  g_ae_log_plays            = 0;
+static int  g_ae_log_renders          = 0;
+
+static void ae_log_str(const char *msg) {
+    if (!g_ae_cfg_log || !msg) return;
+    HANDLE hf = CreateFileA(g_ae_log_path, FILE_APPEND_DATA, FILE_SHARE_READ, NULL,
+                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hf == INVALID_HANDLE_VALUE) return;
+    DWORD bw = 0;
+    WriteFile(hf, msg, (DWORD)lstrlenA(msg), &bw, NULL);
+    WriteFile(hf, "\r\n", 2, &bw, NULL);
+    CloseHandle(hf);
+}
 
 /* Engine runtime state */
 static CRITICAL_SECTION g_ae_cs;
@@ -834,6 +849,21 @@ static DWORD WINAPI ae_audio_thread_proc(LPVOID param) {
             );
             LeaveCriticalSection(&g_ae_cs);
 
+            if (g_ae_cfg_log && g_ae_log_renders < 8) {
+                int32_t peak = 0;
+                const int16_t *pcm = (const int16_t *)hdr->lpData;
+                for (uint32_t k = 0; k < g_ae_frames_per_buf * 2u; ++k) {
+                    int32_t a = pcm[k] < 0 ? -pcm[k] : pcm[k];
+                    if (a > peak) peak = a;
+                }
+                if (peak > 0 || g_ae_log_renders < 2) {
+                    char lb[96];
+                    wsprintfA(lb, "render buf=%d peak=%ld", i, (long)peak);
+                    ae_log_str(lb);
+                    g_ae_log_renders++;
+                }
+            }
+
             hdr->dwFlags &= ~AE_WHDR_DONE;
             AE_MMRESULT r = g_pWaveOutWrite(g_ae_hWaveOut, hdr, sizeof(AE_WAVEHDR));
             if (r != 0) {
@@ -922,6 +952,14 @@ static int __cdecl ae_hook_audio_init(int sample_rate, int frames_per_buf) {
     *(volatile uint32_t *)0x006058F4u = (uint32_t)(uintptr_t)g_ae_hWaveOut;
     *(volatile uint32_t *)0x006056C4u = res;
 
+    if (g_ae_cfg_log) {
+        char lb[128];
+        wsprintfA(lb, "audio_init(rate=%d, frames=%d) -> out=%ld buf=%lu waveOutOpen=%lu hwo=%p",
+                  sample_rate, frames_per_buf, (long)g_ae_out_rate,
+                  (unsigned long)g_ae_frames_per_buf, (unsigned long)res, (void *)g_ae_hWaveOut);
+        ae_log_str(lb);
+    }
+
     if (res == 0) {
         *(volatile uint32_t *)0x004FCDE8u = 1;
     } else {
@@ -973,6 +1011,12 @@ static int __cdecl ae_hook_audio_start(void) {
 
     *(volatile uint32_t *)0x006056C4u = res;
     *(volatile uint32_t *)0x004FCDE8u = 2;
+    if (g_ae_cfg_log) {
+        char lb[96];
+        wsprintfA(lb, "audio_start() -> res=%lu thread=%p running=%ld",
+                  (unsigned long)res, (void *)g_ae_thread, (long)g_ae_running);
+        ae_log_str(lb);
+    }
     return (int)res;
 }
 
@@ -1205,6 +1249,15 @@ static void __cdecl ae_hook_play_sound_spatial(
     final_l = (final_l * 80) / 100;
     final_r = (final_r * 80) / 100;
 
+    if (g_ae_cfg_log && g_ae_log_plays < 12) {
+        char lb[128];
+        wsprintfA(lb, "play_spatial(ch=%d, len=%lu, vl=%d, vr=%d, loop=%d, f9cf8=0x%02X)",
+                  ch, (unsigned long)len, vol_l, vol_r, loop_flag,
+                  (unsigned int)(*(volatile uint8_t *)0x004F9CF8u));
+        ae_log_str(lb);
+        g_ae_log_plays++;
+    }
+
     if ((*(volatile uint8_t *)0x004F9CF8u) & 0x01u) {
         int dbl = *(volatile int32_t *)0x004F99A4u;
         int actual_slot = -1;
@@ -1348,6 +1401,12 @@ static void ae_init_sounds_dir(const char *ini_path) {
     }
     if (slash) {
         lstrcpyA(slash + 1, "sounds");
+        lstrcpyA(g_ae_log_path, ini_path);
+        char *lslash = NULL;
+        for (char *p = g_ae_log_path; *p; ++p) {
+            if (*p == '\\' || *p == '/') lslash = p;
+        }
+        if (lslash) lstrcpyA(lslash + 1, "dw1_audio.log");
     }
 }
 
@@ -1361,6 +1420,8 @@ void audio_engine_init(const char *ini_path) {
     g_ae_cfg_stereo    = GetPrivateProfileIntA("Audio", "VerbessertesStereo", 1, ini_path) != 0;
     g_ae_cfg_44k       = GetPrivateProfileIntA("Audio", "Ausgabe44kHz", 1, ini_path) != 0;
     g_ae_cfg_slot6_fix = GetPrivateProfileIntA("Audio", "UnitSlot6BugBeheben", 1, ini_path) != 0;
+    g_ae_cfg_log       = GetPrivateProfileIntA("Audio", "LogAktiv", 0, ini_path) != 0;
+    if (g_ae_cfg_log) ae_log_str("=== audio_engine_init ===");
 
     /* Bugfix: Copy-paste check @ 0x0043C12E checks slot 7 (0x5C91F4) instead of slot 6 (0x5C91F0) */
     if (g_ae_cfg_slot6_fix) {
