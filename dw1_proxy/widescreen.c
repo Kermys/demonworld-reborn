@@ -37,28 +37,149 @@ static uint32_t g_ws_vis_a5[WS_MAX_TILES]; /* replaces 0x00603450 (1500 DWORDs) 
 
 static char g_ws_ini_path[MAX_PATH] = ".\\dw1_cheats.ini";
 
+typedef struct {
+    uint32_t w;
+    uint32_t h;
+} ws_res_t;
+
+/* 5 clean 16:9 zoom levels (all multiples of 8x4, all >= 1280 for consistent 1280-tier UI) */
+static const ws_res_t g_ws_zoom_levels[5] = {
+    { 1280u,  720u },
+    { 1600u,  900u },
+    { 1920u, 1080u },
+    { 2560u, 1440u },
+    { 3840u, 2160u }
+};
+
+static int      g_ws_has_cur        = 0;
+static uint32_t g_ws_cur_w          = WS_DEF_W;
+static uint32_t g_ws_cur_h          = WS_DEF_H;
+static int      g_ws_zoom_idx       = 0;
+static int      g_ws_in_zoom        = 0;
+static DWORD    g_ws_last_zoom_tick = 0;
+
+typedef LRESULT (CALLBACK *ws_wndproc_fn)(HWND, UINT, WPARAM, LPARAM);
+static ws_wndproc_fn g_ws_orig_wndproc = NULL;
+static uint8_t       g_ws_wndproc_tramp[16];
+
+static int ws_nearest_zoom_idx(uint32_t w) {
+    int best = 0;
+    uint32_t best_diff = 0xFFFFFFFFu;
+    for (int i = 0; i < 5; ++i) {
+        uint32_t d = (w >= g_ws_zoom_levels[i].w) ? (w - g_ws_zoom_levels[i].w) : (g_ws_zoom_levels[i].w - w);
+        if (d < best_diff) {
+            best_diff = d;
+            best = i;
+        }
+    }
+    return best;
+}
+
 void __cdecl ws_apply_resolution(void) {
     if (GetPrivateProfileIntA("Grafik", "WidescreenAktiv", 0, g_ws_ini_path) == 0) {
         return;
     }
 
-    uint32_t w = (uint32_t)GetPrivateProfileIntA("Grafik", "WidescreenBreite", (INT)WS_DEF_W, g_ws_ini_path);
-    uint32_t h = (uint32_t)GetPrivateProfileIntA("Grafik", "WidescreenHoehe",  (INT)WS_DEF_H, g_ws_ini_path);
+    if (!g_ws_has_cur) {
+        uint32_t w = (uint32_t)GetPrivateProfileIntA("Grafik", "WidescreenBreite", (INT)WS_DEF_W, g_ws_ini_path);
+        uint32_t h = (uint32_t)GetPrivateProfileIntA("Grafik", "WidescreenHoehe",  (INT)WS_DEF_H, g_ws_ini_path);
 
-    if (w < WS_MIN_W) w = WS_MIN_W;
-    if (w > WS_MAX_W) w = WS_MAX_W;
-    if (h < WS_MIN_H) h = WS_MIN_H;
-    if (h > WS_MAX_H) h = WS_MAX_H;
+        if (w < WS_MIN_W) w = WS_MIN_W;
+        if (w > WS_MAX_W) w = WS_MAX_W;
+        if (h < WS_MIN_H) h = WS_MIN_H;
+        if (h > WS_MAX_H) h = WS_MAX_H;
 
-    /*
-     * Align width to 8 px (satisfies fast_copy_screen 64-bit FPU copy loop and
-     * exact screen_w / 4 quarter-res buffer geometry) and height to 4 px.
-     */
-    w &= ~7u;
-    h &= ~3u;
+        /*
+         * Align width to 8 px (satisfies fast_copy_screen 64-bit FPU copy loop and
+         * exact screen_w / 4 quarter-res buffer geometry) and height to 4 px.
+         */
+        w &= ~7u;
+        h &= ~3u;
 
-    *(volatile uint32_t *)0x004F97ECu = w; /* screen_w */
-    *(volatile uint32_t *)0x004F97F0u = h; /* screen_h */
+        g_ws_cur_w    = w;
+        g_ws_cur_h    = h;
+        g_ws_zoom_idx = ws_nearest_zoom_idx(w);
+        g_ws_has_cur  = 1;
+    }
+
+    *(volatile uint32_t *)0x004F97ECu = g_ws_cur_w; /* screen_w */
+    *(volatile uint32_t *)0x004F97F0u = g_ws_cur_h; /* screen_h */
+}
+
+static int ws_handle_mousewheel(HWND hwnd, WPARAM wParam) {
+    if (g_ws_in_zoom) return 1;
+    if (GetPrivateProfileIntA("Grafik", "WidescreenAktiv", 0, g_ws_ini_path) == 0) return 0;
+    if (GetPrivateProfileIntA("Grafik", "MausradZoom", 1, g_ws_ini_path) == 0) return 0;
+
+    /* Only allow live zoom during active map gameplay (no modal dialogs or running animations) */
+    if (*(volatile uint32_t *)0x00572BCCu == 0) return 0;
+    if (*(volatile int16_t *)0x005D2040u != 0) return 0;
+    if ((*(volatile uint32_t *)0x004F9760u & 0x17Bu) != 0) return 0;
+
+    DWORD now = GetTickCount();
+    if (now - g_ws_last_zoom_tick < 250u) return 1;
+
+    int16_t delta = (int16_t)((wParam >> 16) & 0xFFFFu);
+    if (delta == 0) return 0;
+
+    /* Scroll UP (delta > 0) = zoom IN (smaller res); scroll DOWN (delta < 0) = zoom OUT (larger res) */
+    int new_idx = g_ws_zoom_idx + (delta > 0 ? -1 : 1);
+    if (new_idx < 0) new_idx = 0;
+    if (new_idx > 4) new_idx = 4;
+    if (new_idx == g_ws_zoom_idx) return 1;
+
+    g_ws_in_zoom = 1;
+    g_ws_last_zoom_tick = now;
+
+    uint32_t old_w  = *(volatile uint32_t *)0x004F97ECu;
+    uint32_t old_h  = *(volatile uint32_t *)0x004F97F0u;
+    int32_t  old_vx = (int32_t)(*(volatile int16_t *)0x004F97E0u);
+    int32_t  old_vy = (int32_t)(*(volatile int16_t *)0x004F97E4u);
+
+    uint32_t new_w = g_ws_zoom_levels[new_idx].w;
+    uint32_t new_h = g_ws_zoom_levels[new_idx].h;
+
+    g_ws_cur_w   = new_w;
+    g_ws_cur_h   = new_h;
+    g_ws_has_cur = 1;
+
+    *(volatile uint32_t *)0x00572BCCu = 0;
+    *(volatile uint16_t *)0x004F99DCu = 0;
+    *(volatile uint32_t *)0x004F97ECu = new_w;
+    *(volatile uint32_t *)0x004F97F0u = new_h;
+
+    typedef int16_t (__cdecl *ws_display_init_fn)(HWND);
+    int16_t ok = ((ws_display_init_fn)0x0049A366u)(hwnd);
+    if (ok != 0) {
+        int32_t new_vx = old_vx + ((int32_t)old_w - (int32_t)new_w) / 2;
+        int32_t new_vy = old_vy + ((int32_t)old_h - (int32_t)new_h) / 2;
+        if (new_vx < 0) new_vx = 0;
+        if (new_vy < 0) new_vy = 0;
+        *(volatile int16_t *)0x004F97E0u = (int16_t)new_vx;
+        *(volatile int16_t *)0x004F97E4u = (int16_t)new_vy;
+        g_ws_zoom_idx = new_idx;
+    } else {
+        g_ws_cur_w = old_w;
+        g_ws_cur_h = old_h;
+        *(volatile uint32_t *)0x004F97ECu = old_w;
+        *(volatile uint32_t *)0x004F97F0u = old_h;
+        ((ws_display_init_fn)0x0049A366u)(hwnd);
+    }
+
+    *(volatile uint32_t *)0x00572BCCu = 1;
+    *(volatile uint16_t *)0x004F99DCu = 1;
+    *(volatile uint32_t *)0x005F09D0u = 1;
+    g_ws_in_zoom = 0;
+    return 1;
+}
+
+static LRESULT CALLBACK ws_wndproc_hook(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == 0x020Au) { /* WM_MOUSEWHEEL */
+        if (ws_handle_mousewheel(hwnd, wParam)) {
+            return 0;
+        }
+    }
+    return g_ws_orig_wndproc(hwnd, msg, wParam, lParam);
 }
 
 /* Hook at 0x004429B5 (10 bytes): after DW_AUFHEX registry load, before fonts */
@@ -244,4 +365,33 @@ static void apply_dw1_widescreen(const char *ini_path) {
 
     /* 4. Redirect 5 visible-tile arrays ([UI10]: 1500 -> 8192 DWORDs) + cap count */
     ws_redirect_tile_arrays();
+
+    /* 5. Hook WndProc @ 0x00484FC5 (9 bytes) for live mouse-wheel zoom (WM_MOUSEWHEEL) */
+    if (GetPrivateProfileIntA("Grafik", "MausradZoom", 1, g_ws_ini_path) != 0) {
+        static const uint8_t wp_expected[9] = {
+            0x55, 0x8B, 0xEC, 0x81, 0xEC, 0xAC, 0x02, 0x00, 0x00
+        };
+        uint8_t *wp_addr = (uint8_t *)0x00484FC5u;
+        if (VirtualQuery(wp_addr, &mbi, sizeof(mbi)) && mbi.State == MEM_COMMIT) {
+            int match = 1;
+            for (size_t i = 0; i < sizeof(wp_expected); ++i) {
+                if (wp_addr[i] != wp_expected[i]) { match = 0; break; }
+            }
+            if (match) {
+                DWORD t_old = 0;
+                if (VirtualProtect(g_ws_wndproc_tramp, sizeof(g_ws_wndproc_tramp), PAGE_EXECUTE_READWRITE, &t_old)) {
+                    memcpy(g_ws_wndproc_tramp, wp_expected, sizeof(wp_expected));
+                    g_ws_wndproc_tramp[9] = 0xE9;
+                    int32_t back = (int32_t)((0x00484FC5u + 9u) - ((uintptr_t)g_ws_wndproc_tramp + 9u + 5u));
+                    g_ws_wndproc_tramp[10] = (uint8_t)(back & 0xFF);
+                    g_ws_wndproc_tramp[11] = (uint8_t)((back >> 8) & 0xFF);
+                    g_ws_wndproc_tramp[12] = (uint8_t)((back >> 16) & 0xFF);
+                    g_ws_wndproc_tramp[13] = (uint8_t)((back >> 24) & 0xFF);
+                    FlushInstructionCache(GetCurrentProcess(), g_ws_wndproc_tramp, 14);
+                    g_ws_orig_wndproc = (ws_wndproc_fn)(uintptr_t)g_ws_wndproc_tramp;
+                    ws_patch_jmp_nops(0x00484FC5u, wp_expected, sizeof(wp_expected), (const void *)&ws_wndproc_hook);
+                }
+            }
+        }
+    }
 }
