@@ -21,13 +21,16 @@
  *      when screen_w != 1280 || screen_h != 1024, keeping the corner hourglass and
  *      compass cleanly anchored (and clipping the 13 px frame stub off R1 compass).
  *   5. Clamps the minimap viewport darkening box (0x00475A87..0x00475BE6) strictly
- *      inside the minimap bounds to prevent bottom-edge / out-of-bounds artifacts.
- *   6. Optional integer HUD scaling (Auto = 2x at >= 2560 px, or 1x..3x) for
+ *      inside the minimap bounds using pixel-exact scaling (no negative-idiv jitter).
+ *   6. Centers camera_on_hex (0x00414A3D) on true viewport center (screen_w/2,
+ *      screen_h/2) instead of fixed (448, 368), and centers small maps symmetrically
+ *      in camera clamping (0x004927EE..0x004928D5) when smaller than the viewport.
+ *   7. Optional integer HUD scaling (Auto = 2x at >= 2560 px, or 1x..3x) for
  *      hourglass, compass, minimap + viewport box, bottom-left unit info panel,
  *      and bottom-right enemy unit panel — with matching scaled mouse hitboxes.
- *   7. Optional aspect-preserving 16-bit bilinear upscaling for fullscreen
+ *   8. Optional aspect-preserving 16-bit bilinear upscaling for fullscreen
  *      800x600 result/score, victory/defeat, and loading/crest screens.
- *   8. Live mouse-wheel zoom across 5 16:9 levels (1280x720 .. 3840x2160).
+ *   9. Live mouse-wheel zoom across 5 16:9 levels (1280x720 .. 3840x2160).
  */
 
 #define WS_MIN_W      640u
@@ -571,6 +574,75 @@ void __cdecl ws_blit_bottom_right_scaled(
     ws_blit_bitmap_scaled_16(dst_fb, src_px, sw - w * scale, sh - h * scale, w, h, src_pitch, mode, scale);
 }
 
+static void ws_clamp_view_pair(int32_t *io_vx, int32_t *io_vy) {
+    int32_t sw    = *(volatile int32_t *)0x004F97ECu;
+    int32_t sh    = *(volatile int32_t *)0x004F97F0u;
+    int32_t map_w = *(volatile int32_t *)0x005F1ED0u;
+    int32_t map_h = *(volatile int32_t *)0x005F1ED4u;
+    int32_t vx    = *io_vx;
+    int32_t vy    = *io_vy;
+
+    if (map_w > 0 && sw > 0) {
+        int32_t min_vx = 0x1C0;
+        int32_t max_vx = (map_w + 7) * 56 + 27 - sw;
+        if (max_vx < min_vx) {
+            vx = (min_vx + max_vx) / 2;
+        } else {
+            if (vx < min_vx) vx = min_vx;
+            if (vx > max_vx) vx = max_vx;
+        }
+    }
+    if (map_h > 0 && sh > 0) {
+        int32_t min_vy = 0x170;
+        int32_t max_vy = (map_h + 7) * 46 + 32 - sh;
+        if (max_vy < min_vy) {
+            vy = (min_vy + max_vy) / 2;
+        } else {
+            if (vy < min_vy) vy = min_vy;
+            if (vy > max_vy) vy = max_vy;
+        }
+    }
+
+    *io_vx = vx;
+    *io_vy = vy;
+}
+
+int32_t __cdecl ws_clamp_view(void) {
+    int32_t vx = (int32_t)(*(volatile int16_t *)0x004F97E0u);
+    int32_t vy = (int32_t)(*(volatile int16_t *)0x004F97E4u);
+    int32_t new_vx = vx;
+    int32_t new_vy = vy;
+    ws_clamp_view_pair(&new_vx, &new_vy);
+    int32_t changed = 0;
+    if (new_vx != vx) {
+        *(volatile int16_t *)0x004F97E0u = (int16_t)new_vx;
+        changed = 1;
+    }
+    if (new_vy != vy) {
+        *(volatile int16_t *)0x004F97E4u = (int16_t)new_vy;
+        changed = 1;
+    }
+    return changed;
+}
+
+void __cdecl ws_set_centered_view(int32_t world_x, int32_t world_y) {
+    int32_t vx = world_x;
+    int32_t vy = world_y;
+    if ((*(volatile uint8_t *)0x004FA1F4u & 2u) == 0u) {
+        int32_t sw = *(volatile int32_t *)0x004F97ECu;
+        int32_t sh = *(volatile int32_t *)0x004F97F0u;
+        if (sw > 0 && sh > 0) {
+            /* Original center_on_hex places target hex at fixed (448, 368).
+             * Shift to true viewport center (screen_w/2, screen_h/2). */
+            vx += 448 - sw / 2;
+            vy += 368 - sh / 2;
+        }
+        ws_clamp_view_pair(&vx, &vy);
+    }
+    *(volatile int16_t *)0x004F97E0u = (int16_t)vx;
+    *(volatile int16_t *)0x004F97E4u = (int16_t)vy;
+}
+
 /* Draws the minimap viewport darkening box scaled by hud_scale AND strictly clamped! */
 void __cdecl ws_draw_minimap_vpbox(int32_t view_x, int32_t view_y) {
     int32_t map_w = *(volatile int32_t *)0x005F1ED0u;
@@ -595,10 +667,12 @@ void __cdecl ws_draw_minimap_vpbox(int32_t view_x, int32_t view_y) {
     int32_t mm_left = sw - inner_w;
     int32_t mm_top  = sh - inner_h;
 
-    int32_t bx = mm_left + ((view_x / 56 - 8) * inner_w) / map_w;
-    int32_t by = mm_top  + ((view_y / 46 - 8) * inner_h) / map_h;
-    int32_t bw = ((sw / 56) * inner_w) / map_w;
-    int32_t bh = ((sh / 46) * inner_h) / map_h;
+    int32_t map_pw = map_w * 56;
+    int32_t map_ph = map_h * 46;
+    int32_t bx = mm_left + (int32_t)(((int64_t)(view_x - 448) * inner_w) / map_pw);
+    int32_t by = mm_top  + (int32_t)(((int64_t)(view_y - 368) * inner_h) / map_ph);
+    int32_t bw = (int32_t)(((int64_t)sw * inner_w) / map_pw);
+    int32_t bh = (int32_t)(((int64_t)sh * inner_h) / map_ph);
 
     /* Strict clamping inside both minimap inner rect and screen framebuffer! */
     int32_t bx0 = bx;
@@ -706,8 +780,7 @@ static int ws_handle_mousewheel(HWND hwnd, WPARAM wParam) {
     if (ok != 0) {
         int32_t new_vx = old_vx + ((int32_t)old_w - (int32_t)new_w) / 2;
         int32_t new_vy = old_vy + ((int32_t)old_h - (int32_t)new_h) / 2;
-        if (new_vx < 0) new_vx = 0;
-        if (new_vy < 0) new_vy = 0;
+        ws_clamp_view_pair(&new_vx, &new_vy);
         *(volatile int16_t *)0x004F97E0u = (int16_t)new_vx;
         *(volatile int16_t *)0x004F97E4u = (int16_t)new_vy;
         g_ws_zoom_idx = new_idx;
@@ -831,6 +904,33 @@ __attribute__((naked)) static void ws_result_post_hook(void) {
         "movl $0x0046C640, %%eax\n\t"
         "call *%%eax\n\t"
         "pushl $0x00427B67\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
+/* Camera centering hook at 0x00414A3D (replaces 18 bytes 0x00414A3D..0x00414A4E) */
+__attribute__((naked)) static void ws_center_view_hook(void) {
+    __asm__ __volatile__(
+        "pushl 12(%%ebp)\n\t"
+        "pushl 8(%%ebp)\n\t"
+        "call _ws_set_centered_view\n\t"
+        "addl $8, %%esp\n\t"
+        "pushl $0x00414A4F\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
+/* Camera clamp hook at 0x004927EE (replaces 0x004927EE..0x004928D5) */
+__attribute__((naked)) static void ws_clamp_view_hook(void) {
+    __asm__ __volatile__(
+        "call _ws_clamp_view\n\t"
+        "testl %%eax, %%eax\n\t"
+        "jz 1f\n\t"
+        "movl $1, -4(%%ebp)\n\t"
+        "1:\n\t"
+        "pushl $0x004928D6\n\t"
         "ret\n\t"
         ::: "memory"
     );
@@ -1123,6 +1223,17 @@ static void apply_dw1_widescreen(const char *ini_path) {
     static const uint8_t border_expected[7] = { 0x0F, 0xBF, 0x05, 0x28, 0xF7, 0x5E, 0x00 };
     ws_patch_jmp_nops(0x00474DB6u, border_expected, sizeof(border_expected), &ws_border_8bit_hook);
     ws_patch_jmp_nops(0x00475073u, border_expected, sizeof(border_expected), &ws_border_16bit_hook);
+
+    /* 5b. True viewport-centered center_on_hex (0x00414A3D) & small-map centering clamp (0x004927EE) */
+    static const uint8_t center_expected[18] = {
+        0x8B, 0x45, 0x08, 0x66, 0xA3, 0xE0, 0x97, 0x4F, 0x00,
+        0x8B, 0x45, 0x0C, 0x66, 0xA3, 0xE4, 0x97, 0x4F, 0x00
+    };
+    static const uint8_t clamp_expected[7] = {
+        0x0F, 0xBF, 0x05, 0xE0, 0x97, 0x4F, 0x00
+    };
+    ws_patch_jmp_nops(0x00414A3Du, center_expected, sizeof(center_expected), &ws_center_view_hook);
+    ws_patch_jmp_nops(0x004927EEu, clamp_expected,  sizeof(clamp_expected),  &ws_clamp_view_hook);
 
     /* 6. Scaled corner HUD widgets (hourglass, compass, unit panels, minimap + clamped vpbox) */
     static const uint8_t hg_call_expected[5]     = { 0xE8, 0xF7, 0xDB, 0x04, 0x00 };
