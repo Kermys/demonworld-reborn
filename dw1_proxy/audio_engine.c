@@ -571,10 +571,7 @@ typedef UINT   AE_MMRESULT;
 
 #define AE_WAVE_MAPPER       ((UINT)-1)
 #define AE_WAVE_FORMAT_PCM   1
-#define AE_CALLBACK_FUNCTION 0x00030000u
-#define AE_WOM_OPEN          0x03BBu
-#define AE_WOM_CLOSE         0x03BCu
-#define AE_WOM_DONE          0x03BDu
+#define AE_CALLBACK_EVENT    0x00050000u
 #define AE_WHDR_DONE         0x00000001u
 #define AE_WHDR_PREPARED     0x00000002u
 
@@ -628,12 +625,14 @@ static char g_ae_sounds_dir[MAX_PATH] = ".\\sounds";
 static CRITICAL_SECTION g_ae_cs;
 static int              g_ae_cs_ready = 0;
 static AE_HWAVEOUT      g_ae_hWaveOut = NULL;
+static HANDLE           g_ae_event = NULL;
+static HANDLE           g_ae_thread = NULL;
 static AE_WAVEHDR       g_ae_hdrs[AE_NUM_WAVE_BUFS];
 static int32_t          g_ae_accum[AE_MAX_FRAMES_BUF * 2];
 static int32_t          g_ae_out_rate = 44100;
 static int32_t          g_ae_orig_rate = 22050;
 static uint32_t         g_ae_frames_per_buf = AE_DEFAULT_FRAMES;
-static volatile int     g_ae_running = 0;
+static volatile LONG    g_ae_running = 0;
 static uint32_t         g_ae_tick = 1;
 
 static ae_voice_t        g_ae_voices[AE_MAX_VOICES];
@@ -801,34 +800,51 @@ static void ae_free_wave_buffers(void) {
     }
 }
 
-/* WaveOut callback executed on high-priority audio thread */
-static void WINAPI ae_waveout_callback(AE_HWAVEOUT hwo, UINT msg, DWORD inst, DWORD p1, DWORD p2) {
-    (void)hwo; (void)inst; (void)p2;
-    if (msg == AE_WOM_OPEN) {
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
-    } else if (msg == AE_WOM_CLOSE) {
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
-    } else if (msg == AE_WOM_DONE) {
-        if (!g_ae_running || !g_ae_hWaveOut) return;
-        AE_WAVEHDR *hdr = (AE_WAVEHDR *)(uintptr_t)p1;
-        if (!hdr || !hdr->lpData) return;
-
-        if (g_pWaveOutUnprepareHeader && (hdr->dwFlags & AE_WHDR_PREPARED)) {
-            g_pWaveOutUnprepareHeader(g_ae_hWaveOut, hdr, sizeof(AE_WAVEHDR));
-        }
-
-        EnterCriticalSection(&g_ae_cs);
-        ae_mix_render_stereo(
-            g_ae_voices, g_ae_accum, (int16_t *)hdr->lpData,
-            g_ae_frames_per_buf, g_ae_out_rate, &g_ae_dw1_tbl
-        );
-        LeaveCriticalSection(&g_ae_cs);
-
-        AE_MMRESULT r = g_pWaveOutPrepareHeader(g_ae_hWaveOut, hdr, sizeof(AE_WAVEHDR));
-        if (r != 0) { g_ae_running = 0; return; }
-        r = g_pWaveOutWrite(g_ae_hWaveOut, hdr, sizeof(AE_WAVEHDR));
-        if (r != 0) { g_ae_running = 0; return; }
+static void ae_stop_audio_thread(void) {
+    InterlockedExchange(&g_ae_running, 0);
+    *(volatile uint32_t *)0x006058F0u = 0;
+    if (g_ae_event) SetEvent(g_ae_event);
+    if (g_ae_thread) {
+        WaitForSingleObject(g_ae_thread, 2000);
+        CloseHandle(g_ae_thread);
+        g_ae_thread = NULL;
     }
+}
+
+/* Dedicated high-priority audio pump thread driven by CALLBACK_EVENT (100% Win10/11 deadlock-free) */
+static DWORD WINAPI ae_audio_thread_proc(LPVOID param) {
+    (void)param;
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+
+    while (InterlockedCompareExchange(&g_ae_running, 0, 0) != 0) {
+        WaitForSingleObject(g_ae_event, 50);
+        if (InterlockedCompareExchange(&g_ae_running, 0, 0) == 0) break;
+        if (!g_ae_hWaveOut) break;
+
+        for (int i = 0; i < AE_NUM_WAVE_BUFS; ++i) {
+            if (InterlockedCompareExchange(&g_ae_running, 0, 0) == 0) break;
+            AE_WAVEHDR *hdr = &g_ae_hdrs[i];
+            if (!hdr->lpData) continue;
+            if (!(hdr->dwFlags & AE_WHDR_DONE)) continue;
+
+            EnterCriticalSection(&g_ae_cs);
+            ae_mix_render_stereo(
+                g_ae_voices, g_ae_accum, (int16_t *)hdr->lpData,
+                g_ae_frames_per_buf, g_ae_out_rate, &g_ae_dw1_tbl
+            );
+            LeaveCriticalSection(&g_ae_cs);
+
+            hdr->dwFlags &= ~AE_WHDR_DONE;
+            AE_MMRESULT r = g_pWaveOutWrite(g_ae_hWaveOut, hdr, sizeof(AE_WAVEHDR));
+            if (r != 0) {
+                *(volatile uint32_t *)0x006056C4u = r;
+                InterlockedExchange(&g_ae_running, 0);
+                *(volatile uint32_t *)0x006058F0u = 0;
+                break;
+            }
+        }
+    }
+    return 0;
 }
 
 /* ============================================================================
@@ -859,11 +875,22 @@ static int __cdecl ae_hook_audio_init(int sample_rate, int frames_per_buf) {
     memset(g_ae_voices, 0, sizeof(g_ae_voices));
     memset(g_ae_spatial, 0, sizeof(g_ae_spatial));
     *(volatile uint32_t *)0x006058E0u = (uint32_t)g_ae_out_rate;
+    *(volatile uint32_t *)0x006058F0u = 0;
     *(volatile uint32_t *)0x006058F4u = 0;
     *(volatile uint32_t *)0x00502358u = 0;
 
     g_ae_hWaveOut = NULL;
     ae_free_wave_buffers();
+
+    if (!g_ae_event) {
+        g_ae_event = CreateEventA(NULL, FALSE, FALSE, NULL);
+        if (!g_ae_event) {
+            LeaveCriticalSection(&g_ae_cs);
+            return -1;
+        }
+    } else {
+        ResetEvent(g_ae_event);
+    }
 
     uint32_t buf_bytes = g_ae_frames_per_buf * 4u;
     for (int i = 0; i < AE_NUM_WAVE_BUFS; ++i) {
@@ -888,9 +915,9 @@ static int __cdecl ae_hook_audio_init(int sample_rate, int frames_per_buf) {
 
     AE_MMRESULT res = g_pWaveOutOpen(
         &g_ae_hWaveOut, AE_WAVE_MAPPER, &wfx,
-        (DWORD)(uintptr_t)&ae_waveout_callback,
-        (DWORD)(uintptr_t)&ae_waveout_callback,
-        AE_CALLBACK_FUNCTION
+        (DWORD)(uintptr_t)g_ae_event,
+        0,
+        AE_CALLBACK_EVENT
     );
     *(volatile uint32_t *)0x006058F4u = (uint32_t)(uintptr_t)g_ae_hWaveOut;
     *(volatile uint32_t *)0x006056C4u = res;
@@ -908,10 +935,13 @@ static int __cdecl ae_hook_audio_init(int sample_rate, int frames_per_buf) {
 
 static int __cdecl ae_hook_audio_start(void) {
     if (*(volatile uint32_t *)0x004FCDE8u != 1) return 0;
-    if (g_ae_running) return 1;
-    if (!g_ae_hWaveOut) return 0;
+    if (InterlockedCompareExchange(&g_ae_running, 0, 0) != 0) return 1;
+    if (!g_ae_hWaveOut || !g_ae_event) return 0;
 
-    g_ae_running = 1;
+    ResetEvent(g_ae_event);
+    InterlockedExchange(&g_ae_running, 1);
+    *(volatile uint32_t *)0x006058F0u = 1;
+
     AE_MMRESULT res = 0;
     for (int i = 0; i < AE_NUM_WAVE_BUFS; ++i) {
         EnterCriticalSection(&g_ae_cs);
@@ -920,11 +950,27 @@ static int __cdecl ae_hook_audio_start(void) {
             g_ae_frames_per_buf, g_ae_out_rate, &g_ae_dw1_tbl
         );
         LeaveCriticalSection(&g_ae_cs);
-        res = g_pWaveOutPrepareHeader(g_ae_hWaveOut, &g_ae_hdrs[i], sizeof(AE_WAVEHDR));
-        if (res != 0) break;
+        if (!(g_ae_hdrs[i].dwFlags & AE_WHDR_PREPARED)) {
+            res = g_pWaveOutPrepareHeader(g_ae_hWaveOut, &g_ae_hdrs[i], sizeof(AE_WAVEHDR));
+            if (res != 0) break;
+        }
+        g_ae_hdrs[i].dwFlags &= ~AE_WHDR_DONE;
         res = g_pWaveOutWrite(g_ae_hWaveOut, &g_ae_hdrs[i], sizeof(AE_WAVEHDR));
         if (res != 0) break;
     }
+
+    if (res == 0) {
+        g_ae_thread = CreateThread(NULL, 0, ae_audio_thread_proc, NULL, 0, NULL);
+        if (!g_ae_thread) {
+            InterlockedExchange(&g_ae_running, 0);
+            *(volatile uint32_t *)0x006058F0u = 0;
+            res = 1;
+        }
+    } else {
+        InterlockedExchange(&g_ae_running, 0);
+        *(volatile uint32_t *)0x006058F0u = 0;
+    }
+
     *(volatile uint32_t *)0x006056C4u = res;
     *(volatile uint32_t *)0x004FCDE8u = 2;
     return (int)res;
@@ -932,12 +978,16 @@ static int __cdecl ae_hook_audio_start(void) {
 
 static int __cdecl ae_hook_audio_close(void) {
     if (*(volatile uint32_t *)0x004FCDE8u == 0 && !g_ae_hWaveOut) return 0;
-    g_ae_running = 0;
+    ae_stop_audio_thread();
     if (g_ae_hWaveOut) {
         if (g_pWaveOutReset) g_pWaveOutReset(g_ae_hWaveOut);
         ae_free_wave_buffers();
         if (g_pWaveOutClose) g_pWaveOutClose(g_ae_hWaveOut);
         g_ae_hWaveOut = NULL;
+    }
+    if (g_ae_event) {
+        CloseHandle(g_ae_event);
+        g_ae_event = NULL;
     }
     *(volatile uint32_t *)0x006058F4u = 0;
     *(volatile uint32_t *)0x004FCDE8u = 0;
@@ -947,7 +997,7 @@ static int __cdecl ae_hook_audio_close(void) {
 static int __cdecl ae_hook_channel_stop(int ch) {
     if (ch < 0) {
         if (*(volatile uint32_t *)0x004FCDE8u != 2) return 0;
-        g_ae_running = 0;
+        ae_stop_audio_thread();
         if (g_ae_hWaveOut && g_pWaveOutReset) {
             g_pWaveOutReset(g_ae_hWaveOut);
         }

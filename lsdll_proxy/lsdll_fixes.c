@@ -256,7 +256,7 @@ __attribute__((naked)) static void lp_l1_loop_hook(void) {
         "leal -0x544C(%%ebp), %%eax\n\t"
         "pushl %%eax\n\t"
         "movl _g_orig_base, %%eax\n\t"
-        "addl $0x8F75, %%eax\n\t"
+        "addl $0x8F76, %%eax\n\t"
         "jmp *%%eax\n\t"
         "1:\n\t"
         "movl _g_orig_base, %%eax\n\t"
