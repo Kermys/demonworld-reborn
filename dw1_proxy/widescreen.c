@@ -1072,6 +1072,22 @@ static void ws_patch_call(uintptr_t va, const uint8_t *expected, const void *tar
     ws_patch_opcode_nops(va, 0xE8u, expected, 5u, target);
 }
 
+static void ws_patch_imm16(uintptr_t va, uint16_t expected, uint16_t replacement) {
+    uint8_t *addr = (uint8_t *)va;
+    MEMORY_BASIC_INFORMATION mbi;
+    if (!VirtualQuery(addr, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return;
+    uint16_t cur = (uint16_t)addr[0] | ((uint16_t)addr[1] << 8);
+    if (cur != expected) return;
+
+    DWORD old_prot = 0, dummy = 0;
+    if (VirtualProtect(addr, 2, PAGE_EXECUTE_READWRITE, &old_prot)) {
+        addr[0] = (uint8_t)(replacement & 0xFF);
+        addr[1] = (uint8_t)((replacement >> 8) & 0xFF);
+        VirtualProtect(addr, 2, old_prot, &dummy);
+        FlushInstructionCache(GetCurrentProcess(), addr, 2);
+    }
+}
+
 static void ws_patch_imm32(uintptr_t va, uint32_t expected, uint32_t replacement) {
     uint8_t *addr = (uint8_t *)va;
     MEMORY_BASIC_INFORMATION mbi;
@@ -1218,6 +1234,15 @@ static void apply_dw1_widescreen(const char *ini_path) {
 
     /* 4. Redirect primary (1500) AND secondary (352) visible-tile arrays to 8192 DWORDs */
     ws_redirect_tile_arrays();
+
+    /* 4b. Raise hardcoded full-frame dirty-rect upper bound 2000 (0x07D0) -> 10000 (0x2710)
+     *     in both render8 (0x00427FC0/FCC) and render16 (0x0046DD44/D50). Matches the scroll
+     *     branches; prevents 4K bottom/right ground hexes (x > 2000 && y > 2000) from being
+     *     skipped as black while leaving the previous turn-banner text exposed underneath. */
+    ws_patch_imm16(0x00427FC4u, 0x07D0u, 0x2710u);
+    ws_patch_imm16(0x00427FD0u, 0x07D0u, 0x2710u);
+    ws_patch_imm16(0x0046DD48u, 0x07D0u, 0x2710u);
+    ws_patch_imm16(0x0046DD54u, 0x07D0u, 0x2710u);
 
     /* 5. Suppress floating 1280x1024 ornate border frame strips at non-1280x1024 resolutions */
     static const uint8_t border_expected[7] = { 0x0F, 0xBF, 0x05, 0x28, 0xF7, 0x5E, 0x00 };

@@ -380,6 +380,39 @@ __attribute__((naked)) static void cf_ai2_unit_new_hook(void) {
 }
 
 /*
+ * [MV1] player_move_or_charge (0x0044465B) @ 0x00444B9E:
+ * The clear-flags loop at 0x00444B27..0x00444B55 clobbers [ebp-0x14] (target_hex)
+ * with loop counter i, exiting with [ebp-0x14] == map_tiles (0x005CF91C).
+ * After pf_root(-uid-1), 0x00444B9E reads map[map_tiles].flags (OOB heap byte!)
+ * instead of map[target_y * map_w + target_x].flags, randomly cancelling moves
+ * with 0 AP spent whenever that adjacent heap byte has (byte & 0xC0) == 0.
+ */
+__attribute__((naked)) static void cf_mv1_target_hex_hook(void) {
+    __asm__ __volatile__(
+        "movl 0x0C(%%ebp), %%ecx\n\t"
+        "testl %%ecx, %%ecx\n\t"
+        "js 1f\n\t"
+        "cmpl 0x005F1ED0, %%ecx\n\t"
+        "jge 1f\n\t"
+        "movl 0x10(%%ebp), %%eax\n\t"
+        "testl %%eax, %%eax\n\t"
+        "js 1f\n\t"
+        "cmpl 0x005F1ED4, %%eax\n\t"
+        "jge 1f\n\t"
+        "imull 0x005F1ED0, %%eax\n\t"
+        "addl %%ecx, %%eax\n\t"
+        "movl %%eax, -0x14(%%ebp)\n\t"
+        "leal (%%eax,%%eax,4), %%eax\n\t"
+        "pushl $0x00444BA4\n\t"
+        "ret\n\t"
+        "1:\n\t"
+        "pushl $0x00444BB9\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
+/*
  * [AI5] pf_try_step @ 0x0049F5A9: saved old anchor (x, y) into g_pf_best_x/y (0x572BE0/E4)
  * instead of stepped anchor (new_x, new_y) computed via 0x4F9768/0x4F976A.
  */
@@ -1205,5 +1238,14 @@ static void apply_dw1_combat_fixes(const char *ini_path) {
             0x0F, 0x8E, 0x79, 0x00, 0x00, 0x00
         };
         cf_install_jmp(0x004BEBC5u, mp13_exp, sizeof(mp13_exp), (uintptr_t)&cf_mp13_eof_close_hook);
+    }
+
+    /*
+     * [MV1] Fix OOB target_hex read in player_move_or_charge @ 0x00444B9E.
+     * Recomputes target_hex = [ebp+0x10] * map_w + [ebp+0x0C] with bounds checks.
+     */
+    if (GetPrivateProfileIntA("Fehlerbehebungen", "BewegungTargetHexBugBeheben", 1, ini_path) != 0) {
+        static const uint8_t mv1_exp[6] = { 0x8B, 0x45, 0xEC, 0x8D, 0x04, 0x80 };
+        cf_install_jmp(0x00444B9Eu, mv1_exp, sizeof(mv1_exp), (uintptr_t)&cf_mv1_target_hex_hook);
     }
 }
