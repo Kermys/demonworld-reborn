@@ -78,7 +78,8 @@ static int      g_ws_in_zoom        = 0;
 static DWORD    g_ws_last_zoom_tick = 0;
 
 static int      g_ws_hide_border    = 1;
-static int      g_ws_hud_scale_cfg  = 0; /* 0 = Auto (2x at >= 2560), 1..3 = forced */
+static int      g_ws_hud_scale_cfg  = 0; /* 0 = Auto (2x at >= 2560, 3x at >= 3840), 1..3 = forced */
+static int      g_ws_mm_scale_cfg   = 0; /* 0 = Auto (2x @ 1080p, 3x @ 1440p, 4x @ 4K), 1..6 = forced */
 static int      g_ws_fs_scale       = 1;
 
 static uint16_t *g_ws_scratch       = NULL;
@@ -123,13 +124,36 @@ int32_t __cdecl ws_get_hud_scale(void) {
     uint32_t sh = *(volatile uint32_t *)0x004F97F0u;
     int32_t s = g_ws_hud_scale_cfg;
     if (s <= 0) {
-        s = (sw >= 2560u) ? 2 : 1;
+        if (sw >= 3840u) s = 3;
+        else if (sw >= 2560u) s = 2;
+        else s = 1;
     }
     if (s < 1) s = 1;
     if (s > 3) s = 3;
     int32_t max_s = (int32_t)(sh / 420u);
     if (max_s < 1) max_s = 1;
     if (s > max_s) s = max_s;
+    return s;
+}
+
+int32_t __cdecl ws_get_minimap_scale(void) {
+    uint32_t sw = *(volatile uint32_t *)0x004F97ECu;
+    uint32_t sh = *(volatile uint32_t *)0x004F97F0u;
+    int32_t s = g_ws_mm_scale_cfg;
+    if (s <= 0) {
+        if (sw >= 3840u) s = 4;      /* 4K: 4x (~560x560 px, 2x bigger than before) */
+        else if (sw >= 2560u) s = 3; /* 1440p: 3x */
+        else if (sw >= 1920u) s = 2; /* 1080p: 2x */
+        else s = 1;
+    }
+    if (s < 1) s = 1;
+    if (s > 6) s = 6;
+    int32_t base_h = *(volatile int32_t *)0x005FBE78u;
+    if (base_h > 0 && sh > 0) {
+        int32_t max_s = (int32_t)((sh * 55u) / (100u * (uint32_t)base_h));
+        if (max_s < 1) max_s = 1;
+        if (s > max_s) s = max_s;
+    }
     return s;
 }
 
@@ -574,6 +598,20 @@ void __cdecl ws_blit_bottom_right_scaled(
     ws_blit_bitmap_scaled_16(dst_fb, src_px, sw - w * scale, sh - h * scale, w, h, src_pitch, mode, scale);
 }
 
+void __cdecl ws_blit_minimap_scaled(
+    uint8_t *dst_fb, const uint8_t *src_hdr, const uint8_t *src_px,
+    int32_t dst_x, int32_t dst_y, int32_t w, int32_t h,
+    int32_t src_pitch, int32_t mode) {
+    int32_t scale = ws_get_minimap_scale();
+    if (scale <= 1 || (*(volatile uint32_t *)0x004F97F4u) != 16u) {
+        ((ws_orig_blit_fn)0x00480E45u)(dst_fb, src_hdr, src_px, dst_x, dst_y, w, h, src_pitch, mode);
+        return;
+    }
+    int32_t sw = *(volatile int32_t *)0x004F97ECu;
+    int32_t sh = *(volatile int32_t *)0x004F97F0u;
+    ws_blit_bitmap_scaled_16(dst_fb, src_px, sw - w * scale, sh - h * scale, w, h, src_pitch, mode, scale);
+}
+
 static void ws_clamp_view_pair(int32_t *io_vx, int32_t *io_vy) {
     int32_t sw    = *(volatile int32_t *)0x004F97ECu;
     int32_t sh    = *(volatile int32_t *)0x004F97F0u;
@@ -655,7 +693,7 @@ void __cdecl ws_draw_minimap_vpbox(int32_t view_x, int32_t view_y) {
     int32_t sh = *(volatile int32_t *)0x004F97F0u;
     if (!fb || pitch <= 0 || sw <= 0 || sh <= 0) return;
 
-    int32_t scale = ws_get_hud_scale();
+    int32_t scale = ws_get_minimap_scale();
     int32_t inner_w = (*(volatile int32_t *)0x005FBE48u
                      + *(volatile int32_t *)0x004F9A40u
                      - *(volatile int32_t *)0x004F9A48u) * scale;
@@ -699,7 +737,7 @@ void __cdecl ws_draw_minimap_vpbox(int32_t view_x, int32_t view_y) {
 
 /* Hitbox helpers (keep mouse clicks in sync with scaled minimap & unit info panel). */
 int32_t __cdecl ws_point_in_minimap(int32_t *out_w, int32_t *out_h) {
-    int32_t scale = ws_get_hud_scale();
+    int32_t scale = ws_get_minimap_scale();
     int32_t w = (*(volatile int32_t *)0x005FBE48u
                + *(volatile int32_t *)0x004F9A40u
                - *(volatile int32_t *)0x004F9A48u) * scale;
@@ -1196,6 +1234,7 @@ static void apply_dw1_widescreen(const char *ini_path) {
 
     g_ws_hide_border   = GetPrivateProfileIntA("Grafik", "RahmenAusblenden",   1, g_ws_ini_path) != 0;
     g_ws_hud_scale_cfg = GetPrivateProfileIntA("Grafik", "HudSkalierung",      0, g_ws_ini_path);
+    g_ws_mm_scale_cfg  = GetPrivateProfileIntA("Grafik", "MinimapSkalierung",  0, g_ws_ini_path);
     g_ws_fs_scale      = GetPrivateProfileIntA("Grafik", "VollbildSkalierung", 1, g_ws_ini_path) != 0;
 
     /* 1. Override screen_w / screen_h after DW_AUFHEX load (0x004429B5) */
@@ -1271,7 +1310,7 @@ static void apply_dw1_widescreen(const char *ini_path) {
     ws_patch_call(0x0047529Du, hg_call_expected,     (const void *)&ws_hg_call_stub);
     ws_patch_call(0x004752E8u, comp_call_expected,   (const void *)&ws_comp_call_stub);
     ws_patch_call(0x004758A7u, panel0_call_expected, (const void *)&ws_blit_bottom_left_scaled);
-    ws_patch_call(0x0047591Fu, mm_call_expected,     (const void *)&ws_blit_bottom_right_scaled);
+    ws_patch_call(0x0047591Fu, mm_call_expected,     (const void *)&ws_blit_minimap_scaled);
     ws_patch_call(0x00475DD2u, panel9_call_expected, (const void *)&ws_blit_bottom_right_scaled);
     ws_patch_jmp_nops(0x00475A87u, mm_vpbox_expected, sizeof(mm_vpbox_expected), &ws_mm_vpbox_hook);
 

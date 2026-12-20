@@ -43,6 +43,9 @@ kam_lib/
 ISO_LIB/
 Movies/
 Music/
+sounds/
+*.wav
+*.WAV
 level/
 Script/
 Shaders/

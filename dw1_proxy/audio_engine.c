@@ -36,7 +36,7 @@
 #define AE_MAX_FRAMES_BUF    2048    /* Matches dw1.exe 0x800 stereo frames cap */
 #define AE_DEFAULT_FRAMES    512     /* 11.6 ms/buf @ 44.1 kHz */
 #define AE_HASH_CAP          4096    /* Power of 2, handles 1365+ loaded sounds easily */
-#define AE_WAV_CACHE_CAP     256     /* Cached decoded WAV overrides */
+#define AE_WAV_CACHE_CAP     1536    /* Cached decoded WAV overrides (covers all 1,365 hex_lib sounds) */
 #define AE_NEG_CACHE_CAP     2048    /* Negative cache (sound IDs without .wav file) */
 #define AE_MAX_WAV_BYTES     (32u * 1024u * 1024u)
 
