@@ -928,10 +928,10 @@ static void apply_lsdll_fixes(HMODULE hOrig, const char *ini_path) {
         }
     }
 
-    /* [L10] load_kampa chunk 6: NULL-check HeapAlloc before ReadFile */
+    /* [L10] load_kampa chunk 6: NULL-check HeapAlloc before ReadFile (patch 5B only, preserve 0x13D9 push 0!) */
     if (GetPrivateProfileIntA("LSDLL", "LoadKampaNullCheckAktiv", 1, ini_path) != 0) {
-        static const uint8_t l10_exp[7] = {
-            0x8B, 0x4D, 0x10, 0x89, 0x01, 0x6A, 0x00
+        static const uint8_t l10_exp[5] = {
+            0x8B, 0x4D, 0x10, 0x89, 0x01
         };
         if (lp_install_jmp_rva(0x13D4u, l10_exp, sizeof(l10_exp),
                                (uintptr_t)&lp_l10_kampa_hook)) {
