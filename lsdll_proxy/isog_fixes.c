@@ -45,7 +45,8 @@
 
 typedef BOOL (WINAPI *isog_gmhe_fn_t)(DWORD dwFlags, LPCSTR lpModuleName, HMODULE *phModule);
 
-static int g_isog_applied = 0;
+static int  g_isog_applied = 0;
+static char g_isog_dw_pal_path[MAX_PATH] = ".\\dw.pal";
 
 static int isog_is_target_host(void) {
     HMODULE hMain = GetModuleHandleA(NULL);
@@ -461,6 +462,35 @@ static void apply_isog_fixes(HINSTANCE hinst, const char *ini_path) {
         static const uint8_t i15a_rep[5] = { 0x90, 0x90, 0x90, 0x90, 0x90 };
         if (isog_patch_va_raw(0x0041836Au, i15a_exp, i15a_rep, sizeof(i15a_exp))) {
             lp_log("[I15a] CD-1-Abfrage beim Beenden uebersprungen (0x0041836A).");
+            ++applied;
+        }
+    }
+
+    /* [I5b] Redirect hardcoded "c:\dw.pal" (0x0042E26A & 0x0042E2FD) to <game_dir>\dw.pal */
+    if (GetPrivateProfileIntA("Isog", "DwPalPfadBeheben", 1, ini_path) != 0) {
+        lstrcpynA(g_isog_dw_pal_path, ini_path, MAX_PATH - 12);
+        char *pslash = NULL;
+        for (char *p = g_isog_dw_pal_path; *p; ++p) {
+            if (*p == '\\' || *p == '/') pslash = p;
+        }
+        if (pslash) lstrcpyA(pslash + 1, "dw.pal");
+        else lstrcpyA(g_isog_dw_pal_path, ".\\dw.pal");
+
+        static const uint8_t pal1_exp[5] = { 0x68, 0x20, 0x21, 0x45, 0x00 };
+        static const uint8_t pal2_exp[5] = { 0x68, 0x2C, 0x21, 0x45, 0x00 };
+        uint32_t ptr_va = (uint32_t)(uintptr_t)g_isog_dw_pal_path;
+        uint8_t pal_rep[5] = {
+            0x68,
+            (uint8_t)(ptr_va & 0xFFu),
+            (uint8_t)((ptr_va >> 8) & 0xFFu),
+            (uint8_t)((ptr_va >> 16) & 0xFFu),
+            (uint8_t)((ptr_va >> 24) & 0xFFu)
+        };
+        int ok_pal = 1;
+        ok_pal &= isog_patch_va_raw(0x0042E26Au, pal1_exp, pal_rep, 5);
+        ok_pal &= isog_patch_va_raw(0x0042E2FDu, pal2_exp, pal_rep, 5);
+        if (ok_pal) {
+            lp_log("[I5b] c:\\dw.pal auf Spielordner umgeleitet (0x0042E26A, 0x0042E2FD).");
             ++applied;
         }
     }
