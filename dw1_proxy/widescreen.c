@@ -876,7 +876,7 @@ static void ws_wasd_step(HWND hwnd) {
     }
 
     int32_t sw = *(volatile int32_t *)0x004F97ECu;
-    int32_t spd = (sw >= 2560) ? 28 : ((sw >= 1600) ? 20 : 14);
+    int32_t spd = (sw >= 2560) ? 42 : ((sw >= 1600) ? 30 : 21);
     int32_t vx = (int32_t)(*(volatile int16_t *)0x004F97E0u);
     int32_t vy = (int32_t)(*(volatile int16_t *)0x004F97E4u);
     if (up)    vy -= spd;
@@ -888,7 +888,6 @@ static void ws_wasd_step(HWND hwnd) {
     *(volatile int16_t *)0x004F97E4u = (int16_t)vy;
     *(volatile int16_t *)0x004F97D8u = (int16_t)vx;
     *(volatile int16_t *)0x004F97DCu = (int16_t)vy;
-    *(volatile uint32_t *)0x00572BCCu = 1;
     *(volatile uint16_t *)0x004F99DCu = 1;
     *(volatile int32_t *)0x005F09D0u = 1;
 }
