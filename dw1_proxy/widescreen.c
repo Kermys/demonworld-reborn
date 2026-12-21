@@ -845,37 +845,84 @@ static int ws_handle_mousewheel(HWND hwnd, WPARAM wParam) {
     return 1;
 }
 
+#define WS_WASD_TIMER_ID 0x4457u
+static int g_ws_wasd_timer_active = 0;
+
+static int ws_wasd_allowed(void) {
+    if ((GetKeyState(VK_CONTROL) & 0x8000) || (GetKeyState(VK_MENU) & 0x8000)) return 0;
+    if (*(volatile int32_t *)0x004F9A5Cu != 0) return 0; /* text input active */
+    if (*(volatile int8_t *)0x004F8068u != 0) return 0;  /* modal menu active */
+    return GetPrivateProfileIntA("Komfort", "WASDKamera", 1, g_ini_path) != 0;
+}
+
+static void ws_wasd_step(HWND hwnd) {
+    if (!ws_wasd_allowed()) {
+        if (g_ws_wasd_timer_active) {
+            KillTimer(hwnd, WS_WASD_TIMER_ID);
+            g_ws_wasd_timer_active = 0;
+        }
+        return;
+    }
+    int up    = (GetAsyncKeyState('W') & 0x8000) != 0;
+    int down  = (GetAsyncKeyState('S') & 0x8000) != 0;
+    int left  = (GetAsyncKeyState('A') & 0x8000) != 0;
+    int right = (GetAsyncKeyState('D') & 0x8000) != 0;
+    if (!up && !down && !left && !right) {
+        if (g_ws_wasd_timer_active) {
+            KillTimer(hwnd, WS_WASD_TIMER_ID);
+            g_ws_wasd_timer_active = 0;
+        }
+        return;
+    }
+
+    int32_t sw = *(volatile int32_t *)0x004F97ECu;
+    int32_t spd = (sw >= 2560) ? 28 : ((sw >= 1600) ? 20 : 14);
+    int32_t vx = (int32_t)(*(volatile int16_t *)0x004F97E0u);
+    int32_t vy = (int32_t)(*(volatile int16_t *)0x004F97E4u);
+    if (up)    vy -= spd;
+    if (down)  vy += spd;
+    if (left)  vx -= spd;
+    if (right) vx += spd;
+    ws_clamp_view_pair(&vx, &vy);
+    *(volatile int16_t *)0x004F97E0u = (int16_t)vx;
+    *(volatile int16_t *)0x004F97E4u = (int16_t)vy;
+    *(volatile int16_t *)0x004F97D8u = (int16_t)vx;
+    *(volatile int16_t *)0x004F97DCu = (int16_t)vy;
+    *(volatile uint32_t *)0x00572BCCu = 1;
+    *(volatile uint16_t *)0x004F99DCu = 1;
+    *(volatile int32_t *)0x005F09D0u = 1;
+}
+
 static LRESULT CALLBACK ws_wndproc_hook(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == 0x020Au) { /* WM_MOUSEWHEEL */
         if (ws_handle_mousewheel(hwnd, wParam)) {
             return 0;
         }
+    } else if (msg == 0x0113u && wParam == WS_WASD_TIMER_ID) { /* WM_TIMER */
+        ws_wasd_step(hwnd);
+        return 0;
     } else if (msg == 0x0100u && wParam == 0x77u) { /* WM_KEYDOWN + VK_F8 */
         combat_hud_toggle();
         return 0;
     } else if (msg == 0x0100u &&
                (wParam == 'W' || wParam == 'A' || wParam == 'S' || wParam == 'D') &&
-               !(GetKeyState(VK_CONTROL) & 0x8000) &&
-               !(GetKeyState(VK_MENU) & 0x8000) &&
-               *(volatile int32_t *)0x004F9A5Cu == 0 &&
-               *(volatile int8_t *)0x004F8068u == 0 &&
-               GetPrivateProfileIntA("Komfort", "WASDKamera", 1, g_ini_path) != 0) {
-        int32_t sw = *(volatile int32_t *)0x004F97ECu;
-        int32_t mult = (sw >= 2560) ? 3 : ((sw >= 1600) ? 2 : 1);
-        int32_t vx = (int32_t)(*(volatile int16_t *)0x004F97E0u);
-        int32_t vy = (int32_t)(*(volatile int16_t *)0x004F97E4u);
-        if (wParam == 'W') vy -= 46 * mult;
-        else if (wParam == 'S') vy += 46 * mult;
-        else if (wParam == 'A') vx -= 56 * mult;
-        else if (wParam == 'D') vx += 56 * mult;
-        ws_clamp_view_pair(&vx, &vy);
-        *(volatile int16_t *)0x004F97E0u = (int16_t)vx;
-        *(volatile int16_t *)0x004F97E4u = (int16_t)vy;
-        *(volatile int16_t *)0x004F97D8u = (int16_t)vx;
-        *(volatile int16_t *)0x004F97DCu = (int16_t)vy;
-        *(volatile uint32_t *)0x00572BCCu = 1;
-        *(volatile uint16_t *)0x004F99DCu = 1;
-        *(volatile int32_t *)0x005F09D0u = 1;
+               ws_wasd_allowed()) {
+        if (!g_ws_wasd_timer_active) {
+            g_ws_wasd_timer_active = 1;
+            SetTimer(hwnd, WS_WASD_TIMER_ID, 16, NULL);
+            ws_wasd_step(hwnd);
+        }
+        return 0;
+    } else if (msg == 0x0101u &&
+               (wParam == 'W' || wParam == 'A' || wParam == 'S' || wParam == 'D')) {
+        if (g_ws_wasd_timer_active &&
+            !(GetAsyncKeyState('W') & 0x8000) &&
+            !(GetAsyncKeyState('A') & 0x8000) &&
+            !(GetAsyncKeyState('S') & 0x8000) &&
+            !(GetAsyncKeyState('D') & 0x8000)) {
+            KillTimer(hwnd, WS_WASD_TIMER_ID);
+            g_ws_wasd_timer_active = 0;
+        }
         return 0;
     }
     return g_ws_orig_wndproc(hwnd, msg, wParam, lParam);
