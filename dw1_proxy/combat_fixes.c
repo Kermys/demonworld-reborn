@@ -719,6 +719,123 @@ __attribute__((naked)) static void cf_ai17_ranged_cone_hook(void) {
     );
 }
 
+/*
+ * [AI18] AI archer shoot-in-place target selector @ 0x0040A484 (was_soll_ich_tun):
+ * Original archer block (0x40A484..0x40A714) only checked g_ai_targets[0] without
+ * verifying LOS, and repeatedly emitted DO_DIR / DO_FORM(0x02 <-> 0x08) / DO_GO_SLOW
+ * instead of firing — causing ranged units like "Gefolge der Ritter" to spin/wander
+ * even when enemies stood in range with clear LOS.
+ * Scans g_ai_targets[0..9] for the best in-range enemy with verified LOS (0x004B04B2)
+ * and emits DO_SHOOT directly, falling back to original advance logic if none is shootable.
+ */
+typedef int (__cdecl *fn_dw1_los_raycast)(int att_uid, int att_elem, int tx, int ty, int def_elem);
+
+typedef struct {
+    int32_t uid;
+    int32_t score;
+    int32_t dir;
+    int32_t dist;
+    int32_t x;
+    int32_t y;
+} cf_ai_target_t;
+
+int __cdecl cf_ai18_archer_pick_shot(int32_t *frame_ebp) {
+    int32_t uid       = frame_ebp[2];  /* [ebp+0x08] */
+    uint8_t *cmds     = (uint8_t *)(uintptr_t)frame_ebp[3]; /* [ebp+0x0C] */
+    int32_t *cmd_cnt  = (int32_t *)(uintptr_t)frame_ebp[4]; /* [ebp+0x10] */
+    int32_t max_range = frame_ebp[-4]; /* [ebp-0x10] */
+
+    if (uid < 0 || uid >= 500 || !cmds || !cmd_cnt || *cmd_cnt >= 14 || max_range <= 0) return 0;
+
+    const uint8_t *u = (const uint8_t *)(0x0056C628u + (uint32_t)uid * 117u);
+    uint8_t rt = u[0x24];
+    if (rt != 1 && rt != 2 && rt != 3 && rt != 53) return 0;
+    if (u[0x06] == 0 || (u[0x39] & 0x03u) != 0) return 0;
+
+    const uint8_t *fog_map = *(const uint8_t *const *)0x0054BCE4u;
+    int32_t map_w = *(const int32_t *)0x005F1ED0u;
+    if (!fog_map || map_w <= 0) return 0;
+
+    const cf_ai_target_t *tgts = (const cf_ai_target_t *)0x00604D50u;
+    fn_dw1_los_raycast los_fn = (fn_dw1_los_raycast)0x004B04B2u;
+    int32_t max_hex = max_range * 2;
+
+    int32_t best_uid   = -1;
+    int32_t best_score = -2147483647;
+    int32_t best_dist  = 999999;
+
+    int att_samples = (int)u[0x06];
+    if (att_samples > 3) att_samples = 3;
+
+    for (int t = 0; t < 10; ++t) {
+        int32_t tuid = tgts[t].uid;
+        if (tuid < 0 || tuid >= 500) continue;
+        if (tgts[t].dist > max_hex) continue;
+
+        const uint8_t *tu = (const uint8_t *)(0x0056C628u + (uint32_t)tuid * 117u);
+        if (tu[0x06] == 0) continue;
+
+        /* Check LOS from up to 3 attacker elements to up to 2 defender elements */
+        int def_samples = (int)tu[0x06];
+        if (def_samples > 2) def_samples = 2;
+        int has_los = 0;
+        for (int i = 0; i < att_samples && !has_los; ++i) {
+            int16_t ae = *(const int16_t *)(u + 0x4Du + (uint32_t)i * 2u);
+            if (ae <= 0) continue;
+            for (int j = 0; j < def_samples; ++j) {
+                int16_t de = *(const int16_t *)(tu + 0x4Du + (uint32_t)j * 2u);
+                if (de <= 0) continue;
+                const uint8_t *de_rec = (const uint8_t *)(0x0054BCF0u + (uint32_t)(uint16_t)de * 65u);
+                if (*(const int16_t *)(de_rec + 0x1Fu) < 0) continue; /* dead element */
+                if (los_fn(uid, (int)ae, 0, 0, (int)de) > 0) {
+                    has_los = 1;
+                    break;
+                }
+            }
+        }
+        if (!has_los) continue;
+
+        if (best_uid < 0 || tgts[t].score > best_score ||
+            (tgts[t].score == best_score && tgts[t].dist < best_dist)) {
+            best_uid   = tuid;
+            best_score = tgts[t].score;
+            best_dist  = tgts[t].dist;
+        }
+    }
+
+    if (best_uid < 0) return 0;
+
+    /* Emit DO_SHOOT (opcode 3) directly without wasting AP on DO_DIR / DO_FORM twitching */
+    int32_t n = *cmd_cnt;
+    int32_t *slot = (int32_t *)(cmds + (uint32_t)n * 24u);
+    slot[4] = best_uid; /* +0x10 target_uid */
+    slot[5] = 3;        /* +0x14 opcode = DO_SHOOT */
+    *cmd_cnt = n + 1;
+    return 1;
+}
+
+__attribute__((naked)) static void cf_ai18_archer_shoot_hook(void) {
+    __asm__ __volatile__(
+        "pushal\n\t"
+        "pushl %%ebp\n\t"
+        "call _cf_ai18_archer_pick_shot\n\t"
+        "addl $4, %%esp\n\t"
+        "testl %%eax, %%eax\n\t"
+        "jnz 1f\n\t"
+        "popal\n\t"
+        "movl -0x08(%%ebp), %%eax\n\t"
+        "addl %%eax, %%eax\n\t"
+        "cmpl %%eax, 0x00604D5C\n\t"
+        "pushl $0x0040A48F\n\t"
+        "ret\n\t"
+        "1:\n\t"
+        "popal\n\t"
+        "pushl $0x0040A714\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
 static void apply_dw1_combat_fixes(const char *ini_path) {
     /*
      * [M1] Broken SWAP macro in core melee resolver (0x00458B50): 20 no-op swaps in 7 blocks.
@@ -924,6 +1041,12 @@ static void apply_dw1_combat_fixes(const char *ini_path) {
         /* [AI17] 0x004AD94D: fix AI ranged targeting cone passing short_power/med_power as r2/r4 */
         static const uint8_t ai17_exp[6] = { 0x8B, 0x45, 0x10, 0x39, 0x45, 0x14 };
         cf_install_jmp(0x004AD94Du, ai17_exp, sizeof(ai17_exp), (uintptr_t)&cf_ai17_ranged_cone_hook);
+
+        /* [AI18] 0x0040A484: AI archers shoot best in-range LOS target instead of twitching DO_DIR/DO_FORM */
+        static const uint8_t ai18_exp[11] = {
+            0x8B, 0x45, 0xF8, 0x03, 0xC0, 0x39, 0x05, 0x5C, 0x4D, 0x60, 0x00
+        };
+        cf_install_jmp(0x0040A484u, ai18_exp, sizeof(ai18_exp), (uintptr_t)&cf_ai18_archer_shoot_hook);
     }
 
     /*
