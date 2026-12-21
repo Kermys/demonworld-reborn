@@ -245,6 +245,27 @@ static int ai_unit_priority(int16_t uid) {
 }
 
 void __cdecl dw1_sort_ai_turn_order(void) {
+    /*
+     * Optional Balancing: KurzstreckenBogenFix=1
+     * Fixes 1997 units with ranged_type == 1 and tiny short_range <= 3 (e.g. "Gefolge der Ritter"
+     * with short_range=2 -> only 4 hexes) to proper bow/crossbow range (6/9 -> 12/18 hexes)
+     * so enemy bowmen actually fire instead of endlessly patrolling out of range.
+     */
+    if (GetPrivateProfileIntA("Balancing", "KurzstreckenBogenFix", 1, g_ini_path) != 0) {
+        int32_t total_units = *(volatile int32_t *)0x004F8048u;
+        if (total_units > 0 && total_units <= 500) {
+            for (int32_t uid = 0; uid < total_units; ++uid) {
+                uint8_t *u = (uint8_t *)(0x0056C628u + (uint32_t)uid * 117u);
+                if (u[0x24] == 1 && u[0x25] > 0 && u[0x25] <= 3 && u[0x27] == 0 && u[0x29] == 0) {
+                    u[0x25] = 6; /* short_range = 6 (12 hexes) */
+                    u[0x27] = 9; /* med_range   = 9 (18 hexes) */
+                    if (u[0x26] < 4) u[0x26] = 4; /* short_power = 4 */
+                    if (u[0x28] < 3) u[0x28] = 3; /* med_power   = 3 */
+                }
+            }
+        }
+    }
+
     if (GetPrivateProfileIntA("KI", "KIFernkampfZuerst", 0, g_ini_path) == 0) {
         return;
     }

@@ -127,8 +127,7 @@ int32_t __cdecl ws_get_hud_scale(void) {
     uint32_t sh = *(volatile uint32_t *)0x004F97F0u;
     int32_t s = g_ws_hud_scale_cfg;
     if (s <= 0) {
-        if (sw >= 3840u) s = 3;
-        else if (sw >= 2560u) s = 2;
+        if (sw >= 2560u) s = 2;
         else s = 1;
     }
     if (s < 1) s = 1;
@@ -611,9 +610,14 @@ void __cdecl ws_blit_minimap_scaled(
         ((ws_orig_blit_fn)0x00480E45u)(dst_fb, src_hdr, src_px, dst_x, dst_y, w, h, src_pitch, mode);
         return;
     }
+    /* Trim outer 12 px of the 20 px top/left border when scaled >= 3x so the frame stays sleek */
+    int32_t crop = (scale >= 3 && w > 32 && h > 32) ? 12 : 0;
+    const uint8_t *c_src = src_px + crop * src_pitch + crop * 2;
+    int32_t cw = w - crop;
+    int32_t ch = h - crop;
     int32_t sw = *(volatile int32_t *)0x004F97ECu;
     int32_t sh = *(volatile int32_t *)0x004F97F0u;
-    ws_blit_bitmap_scaled_16(dst_fb, src_px, sw - w * scale, sh - h * scale, w, h, src_pitch, mode, scale);
+    ws_blit_bitmap_scaled_16(dst_fb, c_src, sw - cw * scale, sh - ch * scale, cw, ch, src_pitch, mode, scale);
 }
 
 static void ws_clamp_view_pair(int32_t *io_vx, int32_t *io_vy) {

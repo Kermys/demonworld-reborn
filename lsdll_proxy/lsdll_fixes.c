@@ -57,11 +57,11 @@ const char        *g_l3_active_path = NULL;
 /* [L7] Active temp path created during save_ein (for error cleanup) */
 static char        g_l7_temp_path[MAX_PATH];
 
-/* Dynamic zlib.dll function pointers */
-typedef int (__cdecl *zlib_compress_fn)(uint8_t *dest, unsigned long *destLen,
-                                        const uint8_t *source, unsigned long sourceLen);
-typedef int (__cdecl *zlib_uncompress_fn)(uint8_t *dest, unsigned long *destLen,
+/* Dynamic zlib.dll function pointers (1996 ZLIB_WINAPI build uses __stdcall!) */
+typedef int (__stdcall *zlib_compress_fn)(uint8_t *dest, unsigned long *destLen,
                                           const uint8_t *source, unsigned long sourceLen);
+typedef int (__stdcall *zlib_uncompress_fn)(uint8_t *dest, unsigned long *destLen,
+                                            const uint8_t *source, unsigned long sourceLen);
 #define LSDLL_Z_OK        0
 #define LSDLL_Z_BUF_ERROR (-5)
 
@@ -520,7 +520,7 @@ void __cdecl lp_l5_normalize_upper_strip_quotes(char *s) {
     size_t dst = 0;
     while (s[src] == ' ') ++src;
     while (s[src] != '\0') {
-        if (s[src] != '"') {
+        if (s[src] != '"' && s[src] != '\r' && s[src] != '\n') {
             s[dst++] = s[src];
         }
         ++src;

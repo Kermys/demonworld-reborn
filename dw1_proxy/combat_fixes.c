@@ -676,6 +676,49 @@ __attribute__((naked)) static void cf_rb15_multi_hook(void) {
     );
 }
 
+/*
+ * [AI17] AI ranged targeting cone @ 0x004AD94D (mark_ranged_cone):
+ * All 3 AI callers (0x409D40, 0x409E72 in was_soll_ich_tun & 0x41362B in microcode)
+ * passed consecutive StaticUnit bytes (+0x25, +0x26, +0x27, +0x28) — i.e.,
+ * short_range, short_power, med_range, med_power — instead of (sr, mr, lr, max_r).
+ * Whenever short_power < short_range (e.g. Gefolge der Ritter, Langbogenschuetzen,
+ * Berittene Bogenschuetzen), 0x004AD94D clamped r2=r3=r4=r1, completely discarding
+ * med_range & long_range! For mode == 0 and standard ranged units (rt 1/2/3/53),
+ * substitute the true (sr*2, mr*2, lr*2) bands while leaving artillery untouched.
+ */
+void __cdecl cf_ai17_fix_ranged_cone_args(int32_t *frame_ebp) {
+    int32_t uid  = frame_ebp[2]; /* [ebp+0x08] */
+    int32_t mode = frame_ebp[3]; /* [ebp+0x0C] */
+    if (mode != 0 || uid < 0 || uid >= 500) return;
+    const uint8_t *u = (const uint8_t *)(0x0056C628u + (uint32_t)uid * 117u);
+    uint8_t rt = u[0x24];
+    if (rt != 1 && rt != 2 && rt != 3 && rt != 53) return;
+    int32_t sr = (int32_t)u[0x25] * 2;
+    int32_t mr = (int32_t)u[0x27] * 2;
+    int32_t lr = (int32_t)u[0x29] * 2;
+    if (mr < sr) mr = sr;
+    if (lr < mr) lr = mr;
+    frame_ebp[4] = sr; /* [ebp+0x10] r1 */
+    frame_ebp[5] = mr; /* [ebp+0x14] r2 */
+    frame_ebp[6] = lr; /* [ebp+0x18] r3 */
+    frame_ebp[7] = lr; /* [ebp+0x1C] r4 */
+}
+
+__attribute__((naked)) static void cf_ai17_ranged_cone_hook(void) {
+    __asm__ __volatile__(
+        "pushal\n\t"
+        "pushl %%ebp\n\t"
+        "call _cf_ai17_fix_ranged_cone_args\n\t"
+        "addl $4, %%esp\n\t"
+        "popal\n\t"
+        "movl 0x10(%%ebp), %%eax\n\t"
+        "cmpl %%eax, 0x14(%%ebp)\n\t"
+        "pushl $0x004AD953\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
 static void apply_dw1_combat_fixes(const char *ini_path) {
     /*
      * [M1] Broken SWAP macro in core melee resolver (0x00458B50): 20 no-op swaps in 7 blocks.
@@ -877,6 +920,10 @@ static void apply_dw1_combat_fixes(const char *ini_path) {
         };
         cf_install_jmp(0x00495EBBu, rb15_exp, sizeof(rb15_exp), (uintptr_t)&cf_rb15_single_hook);
         cf_install_jmp(0x00495F41u, rb15_exp, sizeof(rb15_exp), (uintptr_t)&cf_rb15_multi_hook);
+
+        /* [AI17] 0x004AD94D: fix AI ranged targeting cone passing short_power/med_power as r2/r4 */
+        static const uint8_t ai17_exp[6] = { 0x8B, 0x45, 0x10, 0x39, 0x45, 0x14 };
+        cf_install_jmp(0x004AD94Du, ai17_exp, sizeof(ai17_exp), (uintptr_t)&cf_ai17_ranged_cone_hook);
     }
 
     /*
