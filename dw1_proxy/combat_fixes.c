@@ -739,6 +739,14 @@ typedef struct {
     int32_t y;
 } cf_ai_target_t;
 
+typedef struct {
+    int16_t x;
+    int16_t y;
+    int32_t half_round;
+} cf_ai_mem_t;
+
+static cf_ai_mem_t g_ai_last_seen[500];
+
 int __cdecl cf_ai18_archer_pick_shot(int32_t *frame_ebp) {
     int32_t uid       = frame_ebp[2];  /* [ebp+0x08] */
     uint8_t *cmds     = (uint8_t *)(uintptr_t)frame_ebp[3]; /* [ebp+0x0C] */
@@ -766,6 +774,16 @@ int __cdecl cf_ai18_archer_pick_shot(int32_t *frame_ebp) {
 
     int att_count = (int)u[0x06];
     if (att_count > 20) att_count = 20;
+
+    int32_t cur_hr = *(volatile int32_t *)0x004F97F8u;
+    for (int t = 0; t < 10; ++t) {
+        int32_t tuid = tgts[t].uid;
+        if (tuid >= 0 && tuid < 500) {
+            g_ai_last_seen[tuid].x = (int16_t)tgts[t].x;
+            g_ai_last_seen[tuid].y = (int16_t)tgts[t].y;
+            g_ai_last_seen[tuid].half_round = cur_hr;
+        }
+    }
 
     for (int t = 0; t < 10; ++t) {
         int32_t tuid = tgts[t].uid;
@@ -832,6 +850,46 @@ int __cdecl cf_ai18_archer_pick_shot(int32_t *frame_ebp) {
         slot[5] = 0x0F;        /* +0x14 opcode = DO_GO_SLOW (reposition around cover) */
         *cmd_cnt = n + 1;
         return 1;
+    }
+
+    /*
+     * Lightweight AI Last-Seen Memory: if no enemy is currently visible (e.g. target
+     * retreated behind a cliff/forest), remember enemies seen within the last 4 turns
+     * (8 half-rounds) within max_hex + 14 hexes and advance toward their last-known hex!
+     */
+    if (tgts[0].uid < 0 && cur_hr > 0) {
+        int32_t ux = (int32_t)(*(const uint16_t *)(u + 0x49u));
+        int32_t uy = (int32_t)(*(const uint16_t *)(u + 0x4Bu));
+        uint8_t my_own = u[0x01];
+        int32_t total_u = *(volatile int32_t *)0x004F8048u;
+        if (total_u > 500) total_u = 500;
+        int32_t mem_uid = -1;
+        int32_t mem_best_d2 = (max_hex + 14) * (max_hex + 14);
+        for (int32_t e = 0; e < total_u; ++e) {
+            if (g_ai_last_seen[e].half_round <= 0) continue;
+            if (cur_hr - g_ai_last_seen[e].half_round > 8) continue;
+            const uint8_t *eu = (const uint8_t *)(0x0056C628u + (uint32_t)e * 117u);
+            if (eu[0x01] == my_own || eu[0x06] == 0) continue;
+            int32_t dx = (int32_t)g_ai_last_seen[e].x - ux;
+            int32_t dy = (int32_t)g_ai_last_seen[e].y - uy;
+            int32_t d2 = dx * dx + dy * dy;
+            if (d2 > 0 && d2 < mem_best_d2) {
+                mem_best_d2 = d2;
+                mem_uid = e;
+            }
+        }
+        if (mem_uid >= 0) {
+            int32_t n = *cmd_cnt;
+            int32_t *slot = (int32_t *)(cmds + (uint32_t)n * 24u);
+            slot[0] = (int32_t)g_ai_last_seen[mem_uid].x;
+            slot[1] = (int32_t)g_ai_last_seen[mem_uid].y;
+            slot[2] = (int32_t)u[0x45];
+            slot[3] = 0;
+            slot[4] = mem_uid;
+            slot[5] = 0x0F; /* DO_GO_SLOW toward last-known position */
+            *cmd_cnt = n + 1;
+            return 1;
+        }
     }
 
     return 0;

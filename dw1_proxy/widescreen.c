@@ -853,6 +853,30 @@ static LRESULT CALLBACK ws_wndproc_hook(HWND hwnd, UINT msg, WPARAM wParam, LPAR
     } else if (msg == 0x0100u && wParam == 0x77u) { /* WM_KEYDOWN + VK_F8 */
         combat_hud_toggle();
         return 0;
+    } else if (msg == 0x0100u &&
+               (wParam == 'W' || wParam == 'A' || wParam == 'S' || wParam == 'D') &&
+               !(GetKeyState(VK_CONTROL) & 0x8000) &&
+               !(GetKeyState(VK_MENU) & 0x8000) &&
+               *(volatile int32_t *)0x004F9A5Cu == 0 &&
+               *(volatile int8_t *)0x004F8068u == 0 &&
+               GetPrivateProfileIntA("Komfort", "WASDKamera", 1, g_ini_path) != 0) {
+        int32_t sw = *(volatile int32_t *)0x004F97ECu;
+        int32_t mult = (sw >= 2560) ? 3 : ((sw >= 1600) ? 2 : 1);
+        int32_t vx = (int32_t)(*(volatile int16_t *)0x004F97E0u);
+        int32_t vy = (int32_t)(*(volatile int16_t *)0x004F97E4u);
+        if (wParam == 'W') vy -= 46 * mult;
+        else if (wParam == 'S') vy += 46 * mult;
+        else if (wParam == 'A') vx -= 56 * mult;
+        else if (wParam == 'D') vx += 56 * mult;
+        ws_clamp_view_pair(&vx, &vy);
+        *(volatile int16_t *)0x004F97E0u = (int16_t)vx;
+        *(volatile int16_t *)0x004F97E4u = (int16_t)vy;
+        *(volatile int16_t *)0x004F97D8u = (int16_t)vx;
+        *(volatile int16_t *)0x004F97DCu = (int16_t)vy;
+        *(volatile uint32_t *)0x00572BCCu = 1;
+        *(volatile uint16_t *)0x004F99DCu = 1;
+        *(volatile int32_t *)0x005F09D0u = 1;
+        return 0;
     }
     return g_ws_orig_wndproc(hwnd, msg, wParam, lParam);
 }
