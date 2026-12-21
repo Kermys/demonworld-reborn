@@ -764,8 +764,8 @@ int __cdecl cf_ai18_archer_pick_shot(int32_t *frame_ebp) {
     int32_t best_score = -2147483647;
     int32_t best_dist  = 999999;
 
-    int att_samples = (int)u[0x06];
-    if (att_samples > 3) att_samples = 3;
+    int att_count = (int)u[0x06];
+    if (att_count > 20) att_count = 20;
 
     for (int t = 0; t < 10; ++t) {
         int32_t tuid = tgts[t].uid;
@@ -773,16 +773,18 @@ int __cdecl cf_ai18_archer_pick_shot(int32_t *frame_ebp) {
         if (tgts[t].dist > max_hex) continue;
 
         const uint8_t *tu = (const uint8_t *)(0x0056C628u + (uint32_t)tuid * 117u);
-        if (tu[0x06] == 0) continue;
+        int def_count = (int)tu[0x06];
+        if (def_count == 0) continue;
+        if (def_count > 20) def_count = 20;
 
-        /* Check LOS from up to 3 attacker elements to up to 2 defender elements */
-        int def_samples = (int)tu[0x06];
-        if (def_samples > 2) def_samples = 2;
+        /* Check LOS across ALL living attacker & defender elements (handles cliff-edge peeking!) */
         int has_los = 0;
-        for (int i = 0; i < att_samples && !has_los; ++i) {
+        for (int i = 0; i < att_count && !has_los; ++i) {
             int16_t ae = *(const int16_t *)(u + 0x4Du + (uint32_t)i * 2u);
             if (ae <= 0) continue;
-            for (int j = 0; j < def_samples; ++j) {
+            const uint8_t *ae_rec = (const uint8_t *)(0x0054BCF0u + (uint32_t)(uint16_t)ae * 65u);
+            if (*(const int16_t *)(ae_rec + 0x1Fu) < 0) continue;
+            for (int j = 0; j < def_count; ++j) {
                 int16_t de = *(const int16_t *)(tu + 0x4Du + (uint32_t)j * 2u);
                 if (de <= 0) continue;
                 const uint8_t *de_rec = (const uint8_t *)(0x0054BCF0u + (uint32_t)(uint16_t)de * 65u);
@@ -803,15 +805,36 @@ int __cdecl cf_ai18_archer_pick_shot(int32_t *frame_ebp) {
         }
     }
 
-    if (best_uid < 0) return 0;
+    if (best_uid >= 0) {
+        /* Emit DO_SHOOT (opcode 3) directly without wasting AP on DO_DIR / DO_FORM twitching */
+        int32_t n = *cmd_cnt;
+        int32_t *slot = (int32_t *)(cmds + (uint32_t)n * 24u);
+        slot[4] = best_uid; /* +0x10 target_uid */
+        slot[5] = 3;        /* +0x14 opcode = DO_SHOOT */
+        *cmd_cnt = n + 1;
+        return 1;
+    }
 
-    /* Emit DO_SHOOT (opcode 3) directly without wasting AP on DO_DIR / DO_FORM twitching */
-    int32_t n = *cmd_cnt;
-    int32_t *slot = (int32_t *)(cmds + (uint32_t)n * 24u);
-    slot[4] = best_uid; /* +0x10 target_uid */
-    slot[5] = 3;        /* +0x14 opcode = DO_SHOOT */
-    *cmd_cnt = n + 1;
-    return 1;
+    /*
+     * If g_ai_targets[0] IS within max_hex but completely blocked by a cliff/hill/forest
+     * (0 elements have LOS), do NOT fall through to 0x40A484 (which would emit DO_SHOOT
+     * into the cliff and waste the turn standing idle!). Emit DO_GO_SLOW (0x0F) instead
+     * so the ranged unit repositions around the obstacle for a clear line of fire.
+     */
+    if (tgts[0].uid >= 0 && tgts[0].uid < 500 && tgts[0].dist <= max_hex) {
+        int32_t n = *cmd_cnt;
+        int32_t *slot = (int32_t *)(cmds + (uint32_t)n * 24u);
+        slot[0] = tgts[0].x;   /* +0x00 tx */
+        slot[1] = tgts[0].y;   /* +0x04 ty */
+        slot[2] = tgts[0].dir; /* +0x08 dir */
+        slot[3] = 0;           /* +0x0C param */
+        slot[4] = tgts[0].uid; /* +0x10 target_uid */
+        slot[5] = 0x0F;        /* +0x14 opcode = DO_GO_SLOW (reposition around cover) */
+        *cmd_cnt = n + 1;
+        return 1;
+    }
+
+    return 0;
 }
 
 __attribute__((naked)) static void cf_ai18_archer_shoot_hook(void) {

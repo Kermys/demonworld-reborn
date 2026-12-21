@@ -303,6 +303,7 @@ __attribute__((naked)) static void copmi_sort_hook_naked(void) {
  *   F5  (0x74) -> QuickSave (WM_COMMAND 0x7EE)
  *   F9  (0x78) -> QuickLoad (WM_COMMAND 0x7EF)
  *   Tab (0x09) -> Center camera on next unmoved player unit
+ *   W/A/S/D    -> Smooth 4K-aware camera scrolling (disabled during text input)
  * Returns 1 if handled (skip original switch), 0 to continue to original WM_KEYDOWN.
  */
 static int32_t g_last_tab_uid = -1;
@@ -313,6 +314,28 @@ int __cdecl dw1_handle_qol_keydown(uint32_t vk) {
     }
 
     HWND hwnd = *(HWND *)0x004F8054u;
+
+    /* WASD smooth camera scrolling (only when not in text input [0x4F9A5C] or modal menu [0x4F8068]) */
+    if ((vk == 'W' || vk == 'A' || vk == 'S' || vk == 'D') &&
+        *(volatile int32_t *)0x004F9A5Cu == 0 &&
+        *(volatile int8_t *)0x004F8068u == 0 &&
+        GetPrivateProfileIntA("Komfort", "WASDKamera", 1, g_ini_path) != 0) {
+        int32_t screen_w = *(volatile int32_t *)0x004F97ECu;
+        int32_t mult = (screen_w >= 2560) ? 3 : ((screen_w >= 1600) ? 2 : 1);
+        int32_t step_x = 56 * mult;
+        int32_t step_y = 46 * mult;
+        int32_t cx = (int32_t)(*(volatile int16_t *)0x004F97D8u);
+        int32_t cy = (int32_t)(*(volatile int16_t *)0x004F97DCu);
+        if (vk == 'W') cy -= step_y;
+        else if (vk == 'S') cy += step_y;
+        else if (vk == 'A') cx -= step_x;
+        else if (vk == 'D') cx += step_x;
+        if (cx < 0) cx = 0;
+        if (cy < 0) cy = 0;
+        *(volatile int16_t *)0x004F97D8u = (int16_t)cx;
+        *(volatile int16_t *)0x004F97DCu = (int16_t)cy;
+        return 1;
+    }
 
     if ((vk == VK_F5 || vk == VK_F9) &&
         GetPrivateProfileIntA("Komfort", "SchnellspeichernF5F9", 1, g_ini_path) != 0) {
@@ -371,9 +394,27 @@ __attribute__((naked)) static void qol_keydown_hook_naked(void) {
 }
 
 /*
- * Auto-Save at start of each player turn (hooked at 0x0046C8E1).
+ * Auto-Save with 5-slot rotation at start of each player turn (hooked at 0x0046C8E1).
+ * Rotates save\autosave_5.kpd <- autosave_4.kpd <- ... <- autosave_1.kpd and writes
+ * the new turn silently via save_load_dispatch(0x825, path) without opening any menu.
  */
 static int32_t g_last_autosave_halfround = -1;
+
+static void dw1_build_autosave_path(char *out_buf, int slot) {
+    char base_dir[MAX_PATH];
+    lstrcpynA(base_dir, g_ini_path, MAX_PATH);
+    char *slash = NULL;
+    for (char *p = base_dir; *p; ++p) {
+        if (*p == '\\' || *p == '/') slash = p;
+    }
+    if (slash) *(slash + 1) = '\0';
+    else lstrcpynA(base_dir, ".\\", MAX_PATH);
+
+    char save_dir[MAX_PATH];
+    wsprintfA(save_dir, "%ssave", base_dir);
+    CreateDirectoryA(save_dir, NULL);
+    wsprintfA(out_buf, "%s\\autosave_%d.kpd", save_dir, slot);
+}
 
 void __cdecl dw1_check_autosave(void) {
     if (GetPrivateProfileIntA("Komfort", "AutoSpeichern", 1, g_ini_path) == 0) {
@@ -383,10 +424,21 @@ void __cdecl dw1_check_autosave(void) {
     int32_t half_round = *(volatile int32_t *)0x004F97F8u;
     if (cur_player == 1 && half_round >= 2 && half_round != g_last_autosave_halfround) {
         g_last_autosave_halfround = half_round;
-        HWND hwnd = *(HWND *)0x004F8054u;
-        if (hwnd) {
-            PostMessageA(hwnd, WM_COMMAND, 0x7EEu, 0);
+
+        int max_slots = (int)GetPrivateProfileIntA("Komfort", "AutoSpeichernSlots", 5, g_ini_path);
+        if (max_slots < 1) max_slots = 1;
+        if (max_slots > 10) max_slots = 10;
+
+        char p_old[MAX_PATH], p_new[MAX_PATH];
+        for (int s = max_slots; s >= 2; --s) {
+            dw1_build_autosave_path(p_old, s - 1);
+            dw1_build_autosave_path(p_new, s);
+            MoveFileExA(p_old, p_new, MOVEFILE_REPLACE_EXISTING);
         }
+
+        dw1_build_autosave_path(p_new, 1);
+        typedef int (__cdecl *save_dispatch_fn_t)(int32_t mode, char *path);
+        ((save_dispatch_fn_t)0x0044B7F9u)(0x825, p_new);
     }
 }
 
