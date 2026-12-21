@@ -877,19 +877,25 @@ static void ws_wasd_step(HWND hwnd) {
 
     int32_t sw = *(volatile int32_t *)0x004F97ECu;
     int32_t spd = (sw >= 2560) ? 42 : ((sw >= 1600) ? 30 : 21);
-    int32_t vx = (int32_t)(*(volatile int16_t *)0x004F97E0u);
-    int32_t vy = (int32_t)(*(volatile int16_t *)0x004F97E4u);
+    int32_t old_vx = (int32_t)(*(volatile int16_t *)0x004F97E0u);
+    int32_t old_vy = (int32_t)(*(volatile int16_t *)0x004F97E4u);
+    int32_t vx = old_vx;
+    int32_t vy = old_vy;
     if (up)    vy -= spd;
     if (down)  vy += spd;
     if (left)  vx -= spd;
     if (right) vx += spd;
     ws_clamp_view_pair(&vx, &vy);
-    *(volatile int16_t *)0x004F97E0u = (int16_t)vx;
-    *(volatile int16_t *)0x004F97E4u = (int16_t)vy;
-    *(volatile int16_t *)0x004F97D8u = (int16_t)vx;
-    *(volatile int16_t *)0x004F97DCu = (int16_t)vy;
-    *(volatile uint16_t *)0x004F99DCu = 1;
-    *(volatile int32_t *)0x005F09D0u = 1;
+    int32_t dvx = vx - old_vx;
+    int32_t dvy = vy - old_vy;
+    if (dvx != 0 || dvy != 0) {
+        *(volatile int16_t *)0x004F97E0u = (int16_t)vx;
+        *(volatile int16_t *)0x004F97E4u = (int16_t)vy;
+        /* 0x4F97D8/DC are cursor_world_x/y; shift by (dvx,dvy) so cursor_screen stays fixed */
+        *(volatile int16_t *)0x004F97D8u = (int16_t)(*(volatile int16_t *)0x004F97D8u + dvx);
+        *(volatile int16_t *)0x004F97DCu = (int16_t)(*(volatile int16_t *)0x004F97DCu + dvy);
+        *(volatile int32_t *)0x005F09D0u = 1;
+    }
 }
 
 static LRESULT CALLBACK ws_wndproc_hook(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
