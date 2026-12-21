@@ -846,7 +846,7 @@ static LRESULT CALLBACK ws_wndproc_hook(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         if (ws_handle_mousewheel(hwnd, wParam)) {
             return 0;
         }
-    } else if (msg == 0x0100u && wParam == 0x78u) { /* WM_KEYDOWN + VK_F9 */
+    } else if (msg == 0x0100u && wParam == 0x77u) { /* WM_KEYDOWN + VK_F8 */
         combat_hud_toggle();
         return 0;
     }

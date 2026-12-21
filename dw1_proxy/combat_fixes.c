@@ -627,6 +627,55 @@ __attribute__((naked)) static void cf_mp13_eof_close_hook(void) {
     );
 }
 
+/*
+ * [RB15] Ranged targeting cone max_r cutoff @ 0x00495EBB & 0x00495F41:
+ * Original computed max_r = U[uid].long_range * 2 + 20, which equals 20 when
+ * long_range (+0x29) == 0 — cutting off hexes 21..24 for short_range=12 units
+ * (Dorthiven Warden, Borak Urkor, Adlige Langbogenschuetzen) and 21..30 for
+ * short_range=15 units (Altar). Computes max(sr, mr, lr) * 2 + 20 instead.
+ */
+int32_t __cdecl cf_rb15_ranged_max_r(int32_t uid) {
+    if (uid < 0 || uid >= 256) return 20;
+    const uint8_t *u = (const uint8_t *)(0x0056C628u + (uint32_t)uid * 117u);
+    int32_t sr = (int32_t)u[0x25];
+    int32_t mr = (int32_t)u[0x27];
+    int32_t lr = (int32_t)u[0x29];
+    int32_t best = lr;
+    if (mr > best) best = mr;
+    if (sr > best) best = sr;
+    return best * 2 + 20;
+}
+
+__attribute__((naked)) static void cf_rb15_single_hook(void) {
+    __asm__ __volatile__(
+        "pushl %%ecx\n\t"
+        "pushl %%edx\n\t"
+        "pushl -0x0C(%%ebp)\n\t"
+        "call _cf_rb15_ranged_max_r\n\t"
+        "addl $4, %%esp\n\t"
+        "popl %%edx\n\t"
+        "popl %%ecx\n\t"
+        "pushl $0x00495ECC\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
+__attribute__((naked)) static void cf_rb15_multi_hook(void) {
+    __asm__ __volatile__(
+        "pushl %%ecx\n\t"
+        "pushl %%edx\n\t"
+        "pushl -0x0C(%%ebp)\n\t"
+        "call _cf_rb15_ranged_max_r\n\t"
+        "addl $4, %%esp\n\t"
+        "popl %%edx\n\t"
+        "popl %%ecx\n\t"
+        "pushl $0x00495F52\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
 static void apply_dw1_combat_fixes(const char *ini_path) {
     /*
      * [M1] Broken SWAP macro in core melee resolver (0x00458B50): 20 no-op swaps in 7 blocks.
@@ -819,6 +868,15 @@ static void apply_dw1_combat_fixes(const char *ini_path) {
         static const uint8_t rb9_exp[5] = { 0xE9, 0x14, 0x00, 0x00, 0x00 };
         static const uint8_t rb9_rep[5] = { 0x31, 0xC0, 0xEB, 0x1F, 0x90 }; /* xor eax,eax; jmp +0x1f (0x4b0eb5); nop */
         cf_patch_bytes(0x004B0E92u, rb9_exp, rb9_rep, sizeof(rb9_exp));
+
+        /* [RB15] 0x00495EBB & 0x00495F41: ranged targeting cone max_r = max(sr,mr,lr)*2 + 20 */
+        static const uint8_t rb15_exp[17] = {
+            0x8A, 0x8C, 0xC0, 0x51, 0xC6, 0x56, 0x00,
+            0x8D, 0x04, 0x4D, 0x00, 0x00, 0x00, 0x00,
+            0x83, 0xC0, 0x14
+        };
+        cf_install_jmp(0x00495EBBu, rb15_exp, sizeof(rb15_exp), (uintptr_t)&cf_rb15_single_hook);
+        cf_install_jmp(0x00495F41u, rb15_exp, sizeof(rb15_exp), (uintptr_t)&cf_rb15_multi_hook);
     }
 
     /*
