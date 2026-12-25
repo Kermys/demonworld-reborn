@@ -127,21 +127,16 @@ static LRESULT CALLBACK launcher_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPA
 
         HWND hTitle = CreateWindowA("STATIC", "DEMONWORLD: REBORN",
                                     WS_CHILD | WS_VISIBLE | SS_CENTER,
-                                    16, 14, 308, 28, hwnd, NULL, NULL, NULL);
+                                    16, 16, 308, 28, hwnd, NULL, NULL, NULL);
         SendMessageA(hTitle, WM_SETFONT, (WPARAM)g_font_title, TRUE);
 
-        HWND hSub = CreateWindowA("STATIC", "Portabler Starter (100% Registry-frei)",
-                                  WS_CHILD | WS_VISIBLE | SS_CENTER,
-                                  16, 44, 308, 18, hwnd, NULL, NULL, NULL);
-        SendMessageA(hSub, WM_SETFONT, (WPARAM)g_font_small, TRUE);
-
         const struct { int id; const char *label; int y; } btns[] = {
-            { ID_BTN_KAMPAGNE, "Kampagne starten",               74 },
-            { ID_BTN_EINZEL,   "Einzel- / Mehrspieler (HEX)",   118 },
-            { ID_BTN_INTRO,    "Intro-Video abspielen",         162 },
-            { ID_BTN_CONFIG,   "Einstellungen (dw1_cheats.ini)", 206 },
-            { ID_BTN_LEGACY,   "Original-Launcher (Legacy)",    250 },
-            { ID_BTN_EXIT,     "Beenden",                       298 }
+            { ID_BTN_KAMPAGNE, "Kampagne starten",                58 },
+            { ID_BTN_EINZEL,   "Einzel- / Mehrspieler",          102 },
+            { ID_BTN_INTRO,    "Intro-Video abspielen",          146 },
+            { ID_BTN_CONFIG,   "Einstellungen (dw1_cheats.ini)", 190 },
+            { ID_BTN_LEGACY,   "Original-Launcher",              234 },
+            { ID_BTN_EXIT,     "Beenden",                        282 }
         };
         for (int i = 0; i < (int)(sizeof(btns) / sizeof(btns[0])); ++i) {
             HWND hb = CreateWindowA("BUTTON", btns[i].label,
@@ -237,7 +232,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow) {
     if (!RegisterClassA(&wc)) return 1;
 
     int win_w = 346;
-    int win_h = 376;
+    int win_h = 360;
     int sx = GetSystemMetrics(SM_CXSCREEN);
     int sy = GetSystemMetrics(SM_CYSCREEN);
     int x = (sx > win_w) ? (sx - win_w) / 2 : 100;
