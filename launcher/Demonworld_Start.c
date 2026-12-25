@@ -20,6 +20,7 @@
 #define ID_BTN_EINZEL    102
 #define ID_BTN_INTRO     104
 #define ID_BTN_CONFIG    105
+#define ID_BTN_LEGACY    107
 #define ID_BTN_EXIT      106
 
 static char  g_base_dir[MAX_PATH];
@@ -139,7 +140,8 @@ static LRESULT CALLBACK launcher_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPA
             { ID_BTN_EINZEL,   "Einzel- / Mehrspieler (HEX)",   118 },
             { ID_BTN_INTRO,    "Intro-Video abspielen",         162 },
             { ID_BTN_CONFIG,   "Einstellungen (dw1_cheats.ini)", 206 },
-            { ID_BTN_EXIT,     "Beenden",                       254 }
+            { ID_BTN_LEGACY,   "Original-Launcher (Legacy)",    250 },
+            { ID_BTN_EXIT,     "Beenden",                       298 }
         };
         for (int i = 0; i < (int)(sizeof(btns) / sizeof(btns[0])); ++i) {
             HWND hb = CreateWindowA("BUTTON", btns[i].label,
@@ -185,6 +187,9 @@ static LRESULT CALLBACK launcher_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPA
             return 0;
         case ID_BTN_CONFIG:
             open_config_ini(hwnd);
+            return 0;
+        case ID_BTN_LEGACY:
+            if (launch_game_exe(hwnd, "demonworld.exe", NULL, 1)) PostQuitMessage(0);
             return 0;
         case ID_BTN_EXIT:
             PostQuitMessage(0);
@@ -232,7 +237,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow) {
     if (!RegisterClassA(&wc)) return 1;
 
     int win_w = 346;
-    int win_h = 332;
+    int win_h = 376;
     int sx = GetSystemMetrics(SM_CXSCREEN);
     int sy = GetSystemMetrics(SM_CYSCREEN);
     int x = (sx > win_w) ? (sx - win_w) / 2 : 100;
