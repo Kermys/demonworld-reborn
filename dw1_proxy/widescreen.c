@@ -77,6 +77,13 @@ static int      g_ws_zoom_idx       = 0;
 static int      g_ws_in_zoom        = 0;
 static DWORD    g_ws_last_zoom_tick = 0;
 
+/* Cached true physical desktop resolution (queried once before DirectDraw mode switches) */
+static int      g_ws_has_desk       = 0;
+static uint32_t g_ws_desk_w         = 0;
+static uint32_t g_ws_desk_h         = 0;
+static uint32_t g_ws_fit_w          = WS_DEF_W;
+static uint32_t g_ws_fit_h          = WS_DEF_H;
+
 static int      g_ws_hide_border    = 1;
 
 static void combat_hud_draw_16bit(void);
@@ -168,42 +175,66 @@ int32_t __cdecl ws_should_hide_border(void) {
 
 static void ws_get_desktop_metrics(uint32_t *out_raw_w, uint32_t *out_raw_h,
                                    uint32_t *out_16x9_w, uint32_t *out_16x9_h) {
-    uint32_t dw = 0, dh = 0;
-    DEVMODEA dm;
-    memset(&dm, 0, sizeof(dm));
-    dm.dmSize = sizeof(dm);
-    if (EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &dm) &&
-        dm.dmPelsWidth >= WS_MIN_W && dm.dmPelsHeight >= WS_MIN_H) {
-        dw = (uint32_t)dm.dmPelsWidth;
-        dh = (uint32_t)dm.dmPelsHeight;
-    } else {
-        int sx = GetSystemMetrics(SM_CXSCREEN);
-        int sy = GetSystemMetrics(SM_CYSCREEN);
-        dw = (sx >= (int)WS_MIN_W) ? (uint32_t)sx : WS_DEF_W;
-        dh = (sy >= (int)WS_MIN_H) ? (uint32_t)sy : WS_DEF_H;
+    if (!g_ws_has_desk) {
+        uint32_t dw = 0, dh = 0;
+        DEVMODEA dm;
+
+        /* 1. Prefer ENUM_REGISTRY_SETTINGS (-2): always returns the real physical monitor
+         *    desktop resolution even after DirectDraw / cnc-ddraw mode switches! */
+        memset(&dm, 0, sizeof(dm));
+        dm.dmSize = sizeof(dm);
+        if (EnumDisplaySettingsA(NULL, ENUM_REGISTRY_SETTINGS, &dm) &&
+            dm.dmPelsWidth >= WS_MIN_W && dm.dmPelsHeight >= WS_MIN_H) {
+            dw = (uint32_t)dm.dmPelsWidth;
+            dh = (uint32_t)dm.dmPelsHeight;
+        }
+
+        /* 2. Also check ENUM_CURRENT_SETTINGS (-1) and keep the larger (in case registry
+         *    setting is unset or smaller than active desktop). */
+        memset(&dm, 0, sizeof(dm));
+        dm.dmSize = sizeof(dm);
+        if (EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &dm) &&
+            dm.dmPelsWidth > dw && dm.dmPelsHeight >= WS_MIN_H) {
+            dw = (uint32_t)dm.dmPelsWidth;
+            dh = (uint32_t)dm.dmPelsHeight;
+        }
+
+        /* 3. Fallback to GetSystemMetrics if both failed */
+        if (dw < WS_MIN_W || dh < WS_MIN_H) {
+            int sx = GetSystemMetrics(SM_CXSCREEN);
+            int sy = GetSystemMetrics(SM_CYSCREEN);
+            dw = (sx >= (int)WS_MIN_W) ? (uint32_t)sx : WS_DEF_W;
+            dh = (sy >= (int)WS_MIN_H) ? (uint32_t)sy : WS_DEF_H;
+        }
+
+        /* Fit largest 16:9 resolution inside the physical desktop */
+        uint32_t fw, fh;
+        if (dw * 9u >= dh * 16u) {
+            fh = dh;
+            fw = (dh * 16u) / 9u;
+        } else {
+            fw = dw;
+            fh = (dw * 9u) / 16u;
+        }
+
+        if (fw < WS_MIN_W) fw = WS_MIN_W;
+        if (fw > WS_MAX_W) fw = WS_MAX_W;
+        if (fh < WS_MIN_H) fh = WS_MIN_H;
+        if (fh > WS_MAX_H) fh = WS_MAX_H;
+        fw &= ~7u;
+        fh &= ~3u;
+
+        g_ws_desk_w   = dw;
+        g_ws_desk_h   = dh;
+        g_ws_fit_w    = fw;
+        g_ws_fit_h    = fh;
+        g_ws_has_desk = 1;
     }
 
-    /* Fit largest 16:9 resolution inside the physical desktop */
-    uint32_t fw, fh;
-    if (dw * 9u >= dh * 16u) {
-        fh = dh;
-        fw = (dh * 16u) / 9u;
-    } else {
-        fw = dw;
-        fh = (dw * 9u) / 16u;
-    }
-
-    if (fw < WS_MIN_W) fw = WS_MIN_W;
-    if (fw > WS_MAX_W) fw = WS_MAX_W;
-    if (fh < WS_MIN_H) fh = WS_MIN_H;
-    if (fh > WS_MAX_H) fh = WS_MAX_H;
-    fw &= ~7u;
-    fh &= ~3u;
-
-    if (out_raw_w)  *out_raw_w  = dw;
-    if (out_raw_h)  *out_raw_h  = dh;
-    if (out_16x9_w) *out_16x9_w = fw;
-    if (out_16x9_h) *out_16x9_h = fh;
+    if (out_raw_w)  *out_raw_w  = g_ws_desk_w;
+    if (out_raw_h)  *out_raw_h  = g_ws_desk_h;
+    if (out_16x9_w) *out_16x9_w = g_ws_fit_w;
+    if (out_16x9_h) *out_16x9_h = g_ws_fit_h;
 }
 
 static void ws_save_resolution(uint32_t w, uint32_t h) {
@@ -218,6 +249,9 @@ void __cdecl ws_apply_resolution(void) {
     if (GetPrivateProfileIntA("Grafik", "WidescreenAktiv", 0, g_ws_ini_path) == 0) {
         return;
     }
+
+    /* Capture true physical desktop resolution early (before DirectDraw/cnc-ddraw switches modes) */
+    ws_get_desktop_metrics(NULL, NULL, NULL, NULL);
 
     if (!g_ws_has_cur) {
         uint32_t desk_w = 0, desk_h = 0, fit_w = WS_DEF_W, fit_h = WS_DEF_H;
@@ -1396,6 +1430,9 @@ static void apply_dw1_widescreen(const char *ini_path) {
     if (GetPrivateProfileIntA("Grafik", "WidescreenAktiv", 0, g_ws_ini_path) == 0) {
         return;
     }
+
+    /* Capture true physical desktop resolution early (before DirectDraw/cnc-ddraw switches modes) */
+    ws_get_desktop_metrics(NULL, NULL, NULL, NULL);
 
     g_ws_hide_border   = GetPrivateProfileIntA("Grafik", "RahmenAusblenden",   1, g_ws_ini_path) != 0;
     g_ws_hud_scale_cfg = GetPrivateProfileIntA("Grafik", "HudSkalierung",      0, g_ws_ini_path);
