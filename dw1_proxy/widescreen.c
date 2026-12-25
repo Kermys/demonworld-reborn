@@ -166,14 +166,78 @@ int32_t __cdecl ws_should_hide_border(void) {
     return (sw != 1280u || sh != 1024u) ? 1 : 0;
 }
 
+static void ws_get_desktop_metrics(uint32_t *out_raw_w, uint32_t *out_raw_h,
+                                   uint32_t *out_16x9_w, uint32_t *out_16x9_h) {
+    uint32_t dw = 0, dh = 0;
+    DEVMODEA dm;
+    memset(&dm, 0, sizeof(dm));
+    dm.dmSize = sizeof(dm);
+    if (EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &dm) &&
+        dm.dmPelsWidth >= WS_MIN_W && dm.dmPelsHeight >= WS_MIN_H) {
+        dw = (uint32_t)dm.dmPelsWidth;
+        dh = (uint32_t)dm.dmPelsHeight;
+    } else {
+        int sx = GetSystemMetrics(SM_CXSCREEN);
+        int sy = GetSystemMetrics(SM_CYSCREEN);
+        dw = (sx >= (int)WS_MIN_W) ? (uint32_t)sx : WS_DEF_W;
+        dh = (sy >= (int)WS_MIN_H) ? (uint32_t)sy : WS_DEF_H;
+    }
+
+    /* Fit largest 16:9 resolution inside the physical desktop */
+    uint32_t fw, fh;
+    if (dw * 9u >= dh * 16u) {
+        fh = dh;
+        fw = (dh * 16u) / 9u;
+    } else {
+        fw = dw;
+        fh = (dw * 9u) / 16u;
+    }
+
+    if (fw < WS_MIN_W) fw = WS_MIN_W;
+    if (fw > WS_MAX_W) fw = WS_MAX_W;
+    if (fh < WS_MIN_H) fh = WS_MIN_H;
+    if (fh > WS_MAX_H) fh = WS_MAX_H;
+    fw &= ~7u;
+    fh &= ~3u;
+
+    if (out_raw_w)  *out_raw_w  = dw;
+    if (out_raw_h)  *out_raw_h  = dh;
+    if (out_16x9_w) *out_16x9_w = fw;
+    if (out_16x9_h) *out_16x9_h = fh;
+}
+
+static void ws_save_resolution(uint32_t w, uint32_t h) {
+    char buf_w[16], buf_h[16];
+    wsprintfA(buf_w, "%lu", (unsigned long)w);
+    wsprintfA(buf_h, "%lu", (unsigned long)h);
+    WritePrivateProfileStringA("Grafik", "WidescreenBreite", buf_w, g_ws_ini_path);
+    WritePrivateProfileStringA("Grafik", "WidescreenHoehe",  buf_h, g_ws_ini_path);
+}
+
 void __cdecl ws_apply_resolution(void) {
     if (GetPrivateProfileIntA("Grafik", "WidescreenAktiv", 0, g_ws_ini_path) == 0) {
         return;
     }
 
     if (!g_ws_has_cur) {
-        uint32_t w = (uint32_t)GetPrivateProfileIntA("Grafik", "WidescreenBreite", (INT)WS_DEF_W, g_ws_ini_path);
-        uint32_t h = (uint32_t)GetPrivateProfileIntA("Grafik", "WidescreenHoehe",  (INT)WS_DEF_H, g_ws_ini_path);
+        uint32_t desk_w = 0, desk_h = 0, fit_w = WS_DEF_W, fit_h = WS_DEF_H;
+        ws_get_desktop_metrics(&desk_w, &desk_h, &fit_w, &fit_h);
+
+        uint32_t w = (uint32_t)GetPrivateProfileIntA("Grafik", "WidescreenBreite", 0, g_ws_ini_path);
+        uint32_t h = (uint32_t)GetPrivateProfileIntA("Grafik", "WidescreenHoehe",  0, g_ws_ini_path);
+        int need_save = 0;
+
+        if (w == 0u || h == 0u) {
+            /* First launch / Auto: start at native desktop resolution (16:9) and persist */
+            w = fit_w;
+            h = fit_h;
+            need_save = 1;
+        } else if (w > desk_w || h > desk_h) {
+            /* Saved resolution exceeds current monitor: clamp to current monitor in 16:9 */
+            w = fit_w;
+            h = fit_h;
+            need_save = 1;
+        }
 
         if (w < WS_MIN_W) w = WS_MIN_W;
         if (w > WS_MAX_W) w = WS_MAX_W;
@@ -183,6 +247,10 @@ void __cdecl ws_apply_resolution(void) {
         /* Align width to 8 px (fast_copy_screen 64-bit loop) and height to 4 px. */
         w &= ~7u;
         h &= ~3u;
+
+        if (need_save) {
+            ws_save_resolution(w, h);
+        }
 
         g_ws_cur_w    = w;
         g_ws_cur_h    = h;
@@ -796,9 +864,18 @@ static int ws_handle_mousewheel(HWND hwnd, WPARAM wParam) {
     if (delta == 0) return 0;
 
     /* Scroll UP (delta > 0) = zoom IN (smaller res); scroll DOWN (delta < 0) = zoom OUT (larger res) */
+    uint32_t desk_w = 0, desk_h = 0, fit_w = WS_DEF_W, fit_h = WS_DEF_H;
+    ws_get_desktop_metrics(&desk_w, &desk_h, &fit_w, &fit_h);
+    int max_idx = 0;
+    for (int i = 0; i < 5; ++i) {
+        if (g_ws_zoom_levels[i].w <= desk_w && g_ws_zoom_levels[i].h <= desk_h) {
+            max_idx = i;
+        }
+    }
+
     int new_idx = g_ws_zoom_idx + (delta > 0 ? -1 : 1);
     if (new_idx < 0) new_idx = 0;
-    if (new_idx > 4) new_idx = 4;
+    if (new_idx > max_idx) new_idx = max_idx;
     if (new_idx == g_ws_zoom_idx) return 1;
 
     g_ws_in_zoom = 1;
@@ -830,6 +907,7 @@ static int ws_handle_mousewheel(HWND hwnd, WPARAM wParam) {
         *(volatile int16_t *)0x004F97E0u = (int16_t)new_vx;
         *(volatile int16_t *)0x004F97E4u = (int16_t)new_vy;
         g_ws_zoom_idx = new_idx;
+        ws_save_resolution(new_w, new_h);
     } else {
         g_ws_cur_w = old_w;
         g_ws_cur_h = old_h;

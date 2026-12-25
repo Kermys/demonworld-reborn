@@ -180,21 +180,38 @@ static void ae_calc_spatial_vol(
     uint32_t d2 = (uint32_t)(dx * dx + dy * dy);
     int32_t dist = (int32_t)ae_isqrt(d2);
 
-    /* Distance attenuation: full volume within 3 hexes, linear fade out to 28 hexes, floor 10 */
+    /* Viewport-aware spatial attenuation & panning (scales cleanly from 800x600 up to 4K!) */
+    int32_t sx = *(volatile int32_t *)0x004F97ECu;
+    int32_t sy = *(volatile int32_t *)0x004F97F0u;
+    int32_t half_w = (sx > 0) ? (sx / 112) : 8;
+    int32_t half_h = (sy > 0) ? (sy / 92)  : 7;
+    if (half_w < 8) half_w = 8;
+    if (half_h < 7) half_h = 7;
+
+    int32_t vis_r  = (half_w > half_h) ? half_w : half_h;
+    int32_t full_r = vis_r / 2;
+    if (full_r < 5) full_r = 5;
+    int32_t far_r  = vis_r * 2 + 12;
+
+    /* Full volume (256) in inner half of viewport; gentle fade to 176 (~69%) at screen edge;
+     * smooth off-screen falloff out to far_r (floor 24). */
     int32_t atten;
-    if (dist <= 3) {
+    if (dist <= full_r) {
         atten = 256;
-    } else if (dist >= 28) {
-        atten = 10;
+    } else if (dist <= vis_r) {
+        atten = 256 - ((dist - full_r) * (256 - 176)) / (vis_r - full_r);
+    } else if (dist >= far_r) {
+        atten = 24;
     } else {
-        atten = 256 - ((dist - 3) * (256 - 10)) / (28 - 3);
+        atten = 176 - ((dist - vis_r) * (176 - 24)) / (far_r - vis_r);
     }
 
-    /* Pan position: dx in [-14..+14] maps smoothly to pan_idx in [0..256] */
+    /* Pan position: dx in [-pan_max..+pan_max] maps smoothly to pan_idx in [0..256] */
+    int32_t pan_max = (half_w > 14) ? half_w : 14;
     int32_t pan_dx = dx;
-    if (pan_dx < -14) pan_dx = -14;
-    if (pan_dx >  14) pan_dx =  14;
-    int32_t pan_idx = ((pan_dx + 14) * 256) / 28; /* 0 = full left, 128 = center, 256 = full right */
+    if (pan_dx < -pan_max) pan_dx = -pan_max;
+    if (pan_dx >  pan_max) pan_dx =  pan_max;
+    int32_t pan_idx = ((pan_dx + pan_max) * 256) / (pan_max * 2); /* 0 = full left, 128 = center, 256 = full right */
 
     /* Center gain is 181 (~0.707); normalize so centered sound keeps full base volume (256) */
     int32_t gain_r = (g_ae_pan_lut[pan_idx] * 256) / 181;
