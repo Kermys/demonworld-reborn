@@ -176,42 +176,19 @@ static void ae_calc_spatial_vol(
     int32_t dx, int32_t dy,
     int32_t *out_l, int32_t *out_r
 ) {
+    (void)dy;
     ae_init_pan_lut();
-    uint32_t d2 = (uint32_t)(dx * dx + dy * dy);
-    int32_t dist = (int32_t)ae_isqrt(d2);
 
-    /* Viewport-aware spatial attenuation & panning (scales cleanly from 800x600 up to 4K!) */
+    /* No distance attenuation (always 100% volume) — keep gentle viewport-scaled L/R stereo pan */
     int32_t sx = *(volatile int32_t *)0x004F97ECu;
-    int32_t sy = *(volatile int32_t *)0x004F97F0u;
-    int32_t half_w = (sx > 0) ? (sx / 112) : 8;
-    int32_t half_h = (sy > 0) ? (sy / 92)  : 7;
-    if (half_w < 8) half_w = 8;
-    if (half_h < 7) half_h = 7;
+    int32_t half_w = (sx > 0) ? (sx / 112) : 14;
+    if (half_w < 14) half_w = 14;
 
-    int32_t vis_r  = (half_w > half_h) ? half_w : half_h;
-    int32_t full_r = vis_r / 2;
-    if (full_r < 5) full_r = 5;
-    int32_t far_r  = vis_r * 2 + 12;
-
-    /* Full volume (256) in inner half of viewport; gentle fade to 176 (~69%) at screen edge;
-     * smooth off-screen falloff out to far_r (floor 24). */
-    int32_t atten;
-    if (dist <= full_r) {
-        atten = 256;
-    } else if (dist <= vis_r) {
-        atten = 256 - ((dist - full_r) * (256 - 176)) / (vis_r - full_r);
-    } else if (dist >= far_r) {
-        atten = 24;
-    } else {
-        atten = 176 - ((dist - vis_r) * (176 - 24)) / (far_r - vis_r);
-    }
-
-    /* Pan position: dx in [-pan_max..+pan_max] maps smoothly to pan_idx in [0..256] */
-    int32_t pan_max = (half_w > 14) ? half_w : 14;
+    /* Pan position: dx in [-half_w..+half_w] maps smoothly to pan_idx in [0..256] */
     int32_t pan_dx = dx;
-    if (pan_dx < -pan_max) pan_dx = -pan_max;
-    if (pan_dx >  pan_max) pan_dx =  pan_max;
-    int32_t pan_idx = ((pan_dx + pan_max) * 256) / (pan_max * 2); /* 0 = full left, 128 = center, 256 = full right */
+    if (pan_dx < -half_w) pan_dx = -half_w;
+    if (pan_dx >  half_w) pan_dx =  half_w;
+    int32_t pan_idx = ((pan_dx + half_w) * 256) / (half_w * 2); /* 0 = left, 128 = center, 256 = right */
 
     /* Center gain is 181 (~0.707); normalize so centered sound keeps full base volume (256) */
     int32_t gain_r = (g_ae_pan_lut[pan_idx] * 256) / 181;
@@ -220,8 +197,8 @@ static void ae_calc_spatial_vol(
     if (gain_l > 304) gain_l = 304;
     if (gain_r > 304) gain_r = 304;
 
-    int32_t vl = (((base_l * atten) >> 8) * gain_l) >> 8;
-    int32_t vr = (((base_r * atten) >> 8) * gain_r) >> 8;
+    int32_t vl = (base_l * gain_l) >> 8;
+    int32_t vr = (base_r * gain_r) >> 8;
 
     if (vl < 0) vl = 0;
     if (vl > 256) vl = 256;
