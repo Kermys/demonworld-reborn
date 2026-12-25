@@ -389,7 +389,7 @@ static void dw1_build_autosave_path(char *out_buf, int slot) {
     else lstrcpynA(base_dir, ".\\", MAX_PATH);
 
     char save_dir[MAX_PATH];
-    wsprintfA(save_dir, "%ssave", base_dir);
+    wsprintfA(save_dir, "%sSavegame", base_dir);
     CreateDirectoryA(save_dir, NULL);
     wsprintfA(out_buf, "%s\\autosave_%d.kpd", save_dir, slot);
 }
