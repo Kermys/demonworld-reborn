@@ -2,6 +2,11 @@
 
 Alle wesentlichen Änderungen an **Demonworld: Reborn** werden in dieser Datei dokumentiert.
 
+## [v1.0-rc3] – 2026-12-26
+
+### Behoben
+- **4:3-Ladebildschirm mit `cnc-ddraw` (`widescreen.c @ 0x004816ED`):** Patcht nun direkt den `StretchBlt`-Call bei `0x004816ED` statt nur den IAT-Slot `0x00608548`, sodass `cnc-ddraw` den 4:3-Pillarbox-Hook beim Start nicht überschreibt.
+
 ## [v1.0-rc2] – 2026-12-26
 
 ### Behoben
