@@ -3,6 +3,7 @@ godot_prototype/
 .agents/
 
 # Lokale Notizen & private Pfade (nicht veröffentlichen!)
+HANDOFF.md
 DW1_HANDOFF.md
 HANDOFF_PROXMOX.md
 re_input/
