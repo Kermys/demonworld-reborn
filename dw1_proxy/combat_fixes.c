@@ -442,27 +442,110 @@ static void cf_patch_call5(uintptr_t va, uintptr_t expected_target, uintptr_t ne
  * After pf_root(-uid-1), 0x00444B9E reads map[map_tiles].flags (OOB heap byte!)
  * instead of map[target_y * map_w + target_x].flags, randomly cancelling moves
  * with 0 AP spent whenever that adjacent heap byte has (byte & 0xC0) == 0.
+ * Also falls back to [ebp-0xB4] (elem0_dest_hex) in case no living element sits at (0,0).
  */
+int32_t __cdecl cf_mv1_resolve_target_hex(int32_t target_x, int32_t target_y, int32_t elem0_hex) {
+    int32_t map_w = *(const int32_t *)0x005F1ED0u;
+    int32_t map_h = *(const int32_t *)0x005F1ED4u;
+    int32_t map_tiles = *(const int32_t *)0x005CF91Cu;
+    const uint8_t *gmap = *(const uint8_t *const *)0x005B903Cu;
+    if (!gmap || map_w <= 0 || map_h <= 0) return -1;
+
+    if (target_x >= 0 && target_x < map_w && target_y >= 0 && target_y < map_h) {
+        int32_t ahex = target_y * map_w + target_x;
+        if (ahex >= 0 && ahex < map_tiles && (gmap[ahex * 10 + 3] & 0xC0u) != 0u) {
+            return ahex;
+        }
+    }
+    if (elem0_hex >= 0 && elem0_hex < map_tiles && (gmap[elem0_hex * 10 + 3] & 0xC0u) != 0u) {
+        return elem0_hex;
+    }
+    return -1;
+}
+
 __attribute__((naked)) static void cf_mv1_target_hex_hook(void) {
     __asm__ __volatile__(
-        "movl 0x0C(%%ebp), %%ecx\n\t"
-        "testl %%ecx, %%ecx\n\t"
-        "js 1f\n\t"
-        "cmpl 0x005F1ED0, %%ecx\n\t"
-        "jge 1f\n\t"
-        "movl 0x10(%%ebp), %%eax\n\t"
+        "pushl %%ecx\n\t"
+        "pushl %%edx\n\t"
+        "pushl -0xB4(%%ebp)\n\t"
+        "pushl 0x10(%%ebp)\n\t"
+        "pushl 0x0C(%%ebp)\n\t"
+        "call _cf_mv1_resolve_target_hex\n\t"
+        "addl $12, %%esp\n\t"
+        "popl %%edx\n\t"
+        "popl %%ecx\n\t"
         "testl %%eax, %%eax\n\t"
         "js 1f\n\t"
-        "cmpl 0x005F1ED4, %%eax\n\t"
-        "jge 1f\n\t"
-        "imull 0x005F1ED0, %%eax\n\t"
-        "addl %%ecx, %%eax\n\t"
         "movl %%eax, -0x14(%%ebp)\n\t"
         "leal (%%eax,%%eax,4), %%eax\n\t"
         "pushl $0x00444BA4\n\t"
         "ret\n\t"
         "1:\n\t"
         "pushl $0x00444BB9\n\t"
+        "ret\n\t"
+        ::: "memory"
+    );
+}
+
+/*
+ * [MV2] player_move_or_charge (0x0044465B) @ 0x00444AE8..0x00444B27:
+ * Before calling pathfind_reachable_hexes(-uid-1), the game sets g_charge_target_uid
+ * (0x004F9ED4) by checking ONLY g_pf_enemy_map[anchor_hex]. When a wide multi-element
+ * formation (e.g. 5-wide cavalry like Adlige Lanzenreiter) charges an enemy so that
+ * flank/middle elements overlap the enemy while the anchor corner lands on an empty hex,
+ * g_charge_target_uid is wrongly set to -1. pf_try_step (0x0049F322) then rejects the
+ * charge step during the re-pathfind -> attack silently cancels with 0 AP spent!
+ * Fix: check anchor_hex first, then scan all living elements of uid at (target_x, target_y).
+ */
+void __cdecl cf_mv2_set_charge_target(int32_t uid, int32_t target_x, int32_t target_y) {
+    int32_t map_w = *(const int32_t *)0x005F1ED0u;
+    int32_t map_h = *(const int32_t *)0x005F1ED4u;
+    const uint8_t *enemy_map = *(const uint8_t *const *)0x005F87D0u;
+    int16_t found = -1;
+
+    if (enemy_map && map_w > 0 && map_h > 0) {
+        if (target_x >= 0 && target_x < map_w && target_y >= 0 && target_y < map_h) {
+            uint8_t e = enemy_map[target_y * map_w + target_x];
+            if (e != 0xFFu && (int32_t)e != uid) {
+                found = (int16_t)e;
+            }
+        }
+        if (found < 0 && uid >= 0 && uid < 500) {
+            const uint8_t *u = (const uint8_t *)(0x0056C628u + (uint32_t)uid * 117u);
+            int32_t n = (u[0x08] == 0x80u) ? 1 : (int32_t)u[0x06];
+            if (n > 20) n = 20;
+            const uint16_t *elem_ids = (const uint16_t *)(u + 0x4D);
+            for (int32_t i = 0; i < n; ++i) {
+                uint32_t eid = (uint32_t)elem_ids[i];
+                const uint8_t *el = (const uint8_t *)(0x0054BCF8u + eid * 65u);
+                int32_t dx = (int32_t)(*(const int16_t *)(el + 0x0F));
+                int32_t dy = (int32_t)(*(const int16_t *)(el + 0x11));
+                int32_t odd_adj = ((target_y & 1) && (dy & 1)) ? -1 : 0;
+                int32_t ex = target_x + dx + odd_adj;
+                int32_t ey = target_y + dy;
+                if (ex >= 0 && ex < map_w && ey >= 0 && ey < map_h) {
+                    uint8_t e = enemy_map[ey * map_w + ex];
+                    if (e != 0xFFu && (int32_t)e != uid) {
+                        found = (int16_t)e;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    *(volatile int16_t *)0x004F9ED4u = found;
+}
+
+__attribute__((naked)) static void cf_mv2_charge_target_hook(void) {
+    __asm__ __volatile__(
+        "pushal\n\t"
+        "pushl 0x10(%%ebp)\n\t"
+        "pushl 0x0C(%%ebp)\n\t"
+        "pushl 0x08(%%ebp)\n\t"
+        "call _cf_mv2_set_charge_target\n\t"
+        "addl $12, %%esp\n\t"
+        "popal\n\t"
+        "pushl $0x00444B27\n\t"
         "ret\n\t"
         ::: "memory"
     );
@@ -1624,11 +1707,17 @@ static void apply_dw1_combat_fixes(const char *ini_path) {
     }
 
     /*
-     * [MV1] Fix OOB target_hex read in player_move_or_charge @ 0x00444B9E.
-     * Recomputes target_hex = [ebp+0x10] * map_w + [ebp+0x0C] with bounds checks.
+     * [MV1] + [MV2] Fix player_move_or_charge (0x0044465B):
+     * - [MV1] @ 0x00444B9E: OOB target_hex read after clear-flags loop clobbers [ebp-0x14],
+     *   plus elem0_dest_hex ([ebp-0xB4]) fallback when (0,0) has no living element.
+     * - [MV2] @ 0x00444AE8: g_charge_target_uid (0x4F9ED4) only checked anchor_hex instead of
+     *   all living elements of the charging formation, silently cancelling flank/wide charges.
      */
     if (GetPrivateProfileIntA("Fehlerbehebungen", "BewegungTargetHexBugBeheben", 1, ini_path) != 0) {
         static const uint8_t mv1_exp[6] = { 0x8B, 0x45, 0xEC, 0x8D, 0x04, 0x80 };
         cf_install_jmp(0x00444B9Eu, mv1_exp, sizeof(mv1_exp), (uintptr_t)&cf_mv1_target_hex_hook);
+
+        static const uint8_t mv2_exp[9] = { 0x8B, 0x45, 0xEC, 0x8B, 0x0D, 0xD0, 0x87, 0x5F, 0x00 };
+        cf_install_jmp(0x00444AE8u, mv2_exp, sizeof(mv2_exp), (uintptr_t)&cf_mv2_charge_target_hook);
     }
 }
