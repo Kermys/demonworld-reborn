@@ -621,6 +621,49 @@ void __cdecl ws_draw_fullscreen_sprite_scaled(int32_t x, int32_t y, const uint8_
     ws_upscale_centered_fb_region(spr_w, spr_h, sw, sh, 0);
 }
 
+typedef BOOL (WINAPI *ws_stretchblt_fn)(
+    HDC, int, int, int, int, HDC, int, int, int, int, DWORD);
+static ws_stretchblt_fn g_ws_orig_stretchblt = NULL;
+
+static BOOL WINAPI ws_stretchblt_aspect_hook(
+    HDC hdcDest, int xDest, int yDest, int wDest, int hDest,
+    HDC hdcSrc,  int xSrc,  int ySrc,  int wSrc,  int hSrc,
+    DWORD rop)
+{
+    if (!g_ws_orig_stretchblt) return FALSE;
+    if (xDest == 0 && yDest == 0 && wDest > 0 && hDest > 0 && wSrc > 0 && hSrc > 0) {
+        int fit_w = wDest;
+        int fit_h = (int)(((int64_t)hSrc * wDest) / wSrc);
+        if (fit_h > hDest) {
+            fit_h = hDest;
+            fit_w = (int)(((int64_t)wSrc * hDest) / hSrc);
+        }
+        if (fit_w < wDest || fit_h < hDest) {
+            int nx = (wDest - fit_w) / 2;
+            int ny = (hDest - fit_h) / 2;
+            PatBlt(hdcDest, 0, 0, wDest, hDest, BLACKNESS);
+            SetStretchBltMode(hdcDest, HALFTONE);
+            return g_ws_orig_stretchblt(hdcDest, nx, ny, fit_w, fit_h,
+                                        hdcSrc, xSrc, ySrc, wSrc, hSrc, rop);
+        }
+    }
+    return g_ws_orig_stretchblt(hdcDest, xDest, yDest, wDest, hDest,
+                                hdcSrc, xSrc, ySrc, wSrc, hSrc, rop);
+}
+
+static void ws_install_stretchblt_iat_hook(void) {
+    uintptr_t *iat_slot = (uintptr_t *)0x00608548u; /* GDI32!StretchBlt IAT */
+    MEMORY_BASIC_INFORMATION mbi;
+    if (!VirtualQuery(iat_slot, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return;
+    if (!*iat_slot || *iat_slot == (uintptr_t)&ws_stretchblt_aspect_hook) return;
+    DWORD old_prot = 0, dummy = 0;
+    if (VirtualProtect(iat_slot, sizeof(uintptr_t), PAGE_READWRITE, &old_prot)) {
+        g_ws_orig_stretchblt = (ws_stretchblt_fn)(*iat_slot);
+        *iat_slot = (uintptr_t)&ws_stretchblt_aspect_hook;
+        VirtualProtect(iat_slot, sizeof(uintptr_t), old_prot, &dummy);
+    }
+}
+
 void __cdecl ws_upscale_result_screen_800x600(void) {
     if (!g_ws_fs_scale) return;
     int32_t sw = *(volatile int32_t *)0x004F97ECu;
@@ -1539,6 +1582,9 @@ static void apply_dw1_widescreen(const char *ini_path) {
         ws_patch_call(0x0042706Du, b3a_call_expected, (const void *)&ws_fsspr_call_stub);
         ws_patch_jmp_nops(0x00427B60u, b3b_post_expected, sizeof(b3b_post_expected), &ws_result_post_hook);
     }
+
+    /* 8b. Keep 4:3 aspect ratio (pillarboxed) for GDI StretchBlt loading screens (0x4816ED, 0x4818B2) */
+    ws_install_stretchblt_iat_hook();
 
     /* 9. Hook WndProc @ 0x00484FC5 (9 bytes) for live mouse-wheel zoom (WM_MOUSEWHEEL) */
     if (GetPrivateProfileIntA("Grafik", "MausradZoom", 1, g_ws_ini_path) != 0) {
