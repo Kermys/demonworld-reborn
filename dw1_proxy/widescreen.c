@@ -623,15 +623,16 @@ void __cdecl ws_draw_fullscreen_sprite_scaled(int32_t x, int32_t y, const uint8_
 
 typedef BOOL (WINAPI *ws_stretchblt_fn)(
     HDC, int, int, int, int, HDC, int, int, int, int, DWORD);
-static ws_stretchblt_fn g_ws_orig_stretchblt = NULL;
+typedef BOOL (WINAPI *ws_patblt_fn)(HDC, int, int, int, int, DWORD);
 
 static BOOL WINAPI ws_stretchblt_aspect_hook(
     HDC hdcDest, int xDest, int yDest, int wDest, int hDest,
     HDC hdcSrc,  int xSrc,  int ySrc,  int wSrc,  int hSrc,
     DWORD rop)
 {
-    if (!g_ws_orig_stretchblt) return FALSE;
-    if (xDest == 0 && yDest == 0 && wDest > 0 && hDest > 0 && wSrc > 0 && hSrc > 0) {
+    ws_stretchblt_fn orig_sb = *(ws_stretchblt_fn *)0x00608548u;
+    if (!orig_sb) return FALSE;
+    if (xDest == 0 && yDest == 0 && wDest >= 640 && hDest >= 480 && wSrc >= 320 && hSrc >= 200) {
         int fit_w = wDest;
         int fit_h = (int)(((int64_t)hSrc * wDest) / wSrc);
         if (fit_h > hDest) {
@@ -641,26 +642,42 @@ static BOOL WINAPI ws_stretchblt_aspect_hook(
         if (fit_w < wDest || fit_h < hDest) {
             int nx = (wDest - fit_w) / 2;
             int ny = (hDest - fit_h) / 2;
-            PatBlt(hdcDest, 0, 0, wDest, hDest, BLACKNESS);
+            ws_patblt_fn orig_pb = *(ws_patblt_fn *)0x00608550u;
+            if (orig_pb) {
+                orig_pb(hdcDest, 0, 0, wDest, hDest, BLACKNESS);
+            } else {
+                PatBlt(hdcDest, 0, 0, wDest, hDest, BLACKNESS);
+            }
             SetStretchBltMode(hdcDest, HALFTONE);
-            return g_ws_orig_stretchblt(hdcDest, nx, ny, fit_w, fit_h,
-                                        hdcSrc, xSrc, ySrc, wSrc, hSrc, rop);
+            return orig_sb(hdcDest, nx, ny, fit_w, fit_h,
+                           hdcSrc, xSrc, ySrc, wSrc, hSrc, rop);
         }
     }
-    return g_ws_orig_stretchblt(hdcDest, xDest, yDest, wDest, hDest,
-                                hdcSrc, xSrc, ySrc, wSrc, hSrc, rop);
+    return orig_sb(hdcDest, xDest, yDest, wDest, hDest,
+                   hdcSrc, xSrc, ySrc, wSrc, hSrc, rop);
 }
 
-static void ws_install_stretchblt_iat_hook(void) {
-    uintptr_t *iat_slot = (uintptr_t *)0x00608548u; /* GDI32!StretchBlt IAT */
+static void ws_install_stretchblt_call_hook(void) {
+    /* Patch CALL DWORD PTR [0x00608548] at 0x004816ED directly (6 bytes -> E8 rel32 + 90)
+     * so cnc-ddraw IAT hooking cannot overwrite our 4:3 pillarbox wrapper. */
+    static const uint8_t exp[6] = { 0xFF, 0x15, 0x48, 0x85, 0x60, 0x00 };
+    uint8_t *addr = (uint8_t *)0x004816EDu;
     MEMORY_BASIC_INFORMATION mbi;
-    if (!VirtualQuery(iat_slot, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return;
-    if (!*iat_slot || *iat_slot == (uintptr_t)&ws_stretchblt_aspect_hook) return;
+    if (!VirtualQuery(addr, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return;
+    for (size_t i = 0; i < sizeof(exp); ++i) {
+        if (addr[i] != exp[i]) return;
+    }
     DWORD old_prot = 0, dummy = 0;
-    if (VirtualProtect(iat_slot, sizeof(uintptr_t), PAGE_READWRITE, &old_prot)) {
-        g_ws_orig_stretchblt = (ws_stretchblt_fn)(*iat_slot);
-        *iat_slot = (uintptr_t)&ws_stretchblt_aspect_hook;
-        VirtualProtect(iat_slot, sizeof(uintptr_t), old_prot, &dummy);
+    if (VirtualProtect(addr, 6, PAGE_EXECUTE_READWRITE, &old_prot)) {
+        int32_t rel = (int32_t)((uintptr_t)&ws_stretchblt_aspect_hook - ((uintptr_t)addr + 5u));
+        addr[0] = 0xE8;
+        addr[1] = (uint8_t)(rel & 0xFF);
+        addr[2] = (uint8_t)((rel >> 8) & 0xFF);
+        addr[3] = (uint8_t)((rel >> 16) & 0xFF);
+        addr[4] = (uint8_t)((rel >> 24) & 0xFF);
+        addr[5] = 0x90;
+        VirtualProtect(addr, 6, old_prot, &dummy);
+        FlushInstructionCache(GetCurrentProcess(), addr, 6);
     }
 }
 
@@ -1583,8 +1600,8 @@ static void apply_dw1_widescreen(const char *ini_path) {
         ws_patch_jmp_nops(0x00427B60u, b3b_post_expected, sizeof(b3b_post_expected), &ws_result_post_hook);
     }
 
-    /* 8b. Keep 4:3 aspect ratio (pillarboxed) for GDI StretchBlt loading screens (0x4816ED, 0x4818B2) */
-    ws_install_stretchblt_iat_hook();
+    /* 8b. Keep 4:3 aspect ratio (pillarboxed) for GDI StretchBlt loading screens (0x4816ED) */
+    ws_install_stretchblt_call_hook();
 
     /* 9. Hook WndProc @ 0x00484FC5 (9 bytes) for live mouse-wheel zoom (WM_MOUSEWHEEL) */
     if (GetPrivateProfileIntA("Grafik", "MausradZoom", 1, g_ws_ini_path) != 0) {
