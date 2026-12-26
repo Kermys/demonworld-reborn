@@ -380,6 +380,62 @@ __attribute__((naked)) static void cf_ai2_unit_new_hook(void) {
 }
 
 /*
+ * [LV1] check_unit_level_up (0x00423270..0x004236DC):
+ * Allocates only a 100-byte stack buffer at [ebp-0x68] for the level-up message and
+ * appends bonus strings ("\nErhoehung der Reichweite" etc.) via unbounded strcat (0x4CB340).
+ * When a unit with a long name (e.g. "Ritter vom Orden des Reinigenden Lichts") gains 2+
+ * levels at once (e.g. killing a high-XP enemy hero/mage), strcat overflows saved EBP and
+ * return address EIP -> instant 0xC0000005 crash (which Kampagne.exe treats as Defeat!).
+ * Fix: redirect the 2 sprintf, 8 strcat, and 1 show_msg calls to a 1024-byte static buffer.
+ */
+static char g_cf_lvlup_buf[1024];
+
+static int __cdecl cf_lv1_sprintf(char *unused_dst, const char *fmt,
+                                  const char *a1, const char *a2, int a3, const char *a4) {
+    (void)unused_dst;
+    typedef int (__cdecl *orig_sprintf_fn)(char *, const char *, const char *, const char *, int, const char *);
+    g_cf_lvlup_buf[0] = '\0';
+    return ((orig_sprintf_fn)0x004CB240u)(g_cf_lvlup_buf, fmt, a1, a2, a3, a4);
+}
+
+static char *__cdecl cf_lv1_strcat(char *unused_dst, const char *src) {
+    (void)unused_dst;
+    if (!src) return g_cf_lvlup_buf;
+    int cur = lstrlenA(g_cf_lvlup_buf);
+    int rem = (int)sizeof(g_cf_lvlup_buf) - 1 - cur;
+    if (rem > 0) {
+        lstrcpynA(g_cf_lvlup_buf + cur, src, rem + 1);
+    }
+    return g_cf_lvlup_buf;
+}
+
+static void __cdecl cf_lv1_show_msg(char *unused_dst, int type, int x, int y) {
+    (void)unused_dst;
+    typedef void (__cdecl *orig_show_msg_fn)(const char *, int, int, int);
+    ((orig_show_msg_fn)0x004B0EBAu)(g_cf_lvlup_buf, type, x, y);
+}
+
+static void cf_patch_call5(uintptr_t va, uintptr_t expected_target, uintptr_t new_target) {
+    uint8_t *addr = (uint8_t *)va;
+    MEMORY_BASIC_INFORMATION mbi;
+    if (!VirtualQuery(addr, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return;
+    if (addr[0] != 0xE8) return;
+    int32_t cur_rel = (int32_t)((uint32_t)addr[1] | ((uint32_t)addr[2] << 8) |
+                                ((uint32_t)addr[3] << 16) | ((uint32_t)addr[4] << 24));
+    if ((uintptr_t)(va + 5u + (uintptr_t)cur_rel) != expected_target) return;
+    DWORD old_prot = 0, dummy = 0;
+    if (VirtualProtect(addr, 5, PAGE_EXECUTE_READWRITE, &old_prot)) {
+        int32_t nrel = (int32_t)(new_target - (va + 5u));
+        addr[1] = (uint8_t)(nrel & 0xFF);
+        addr[2] = (uint8_t)((nrel >> 8) & 0xFF);
+        addr[3] = (uint8_t)((nrel >> 16) & 0xFF);
+        addr[4] = (uint8_t)((nrel >> 24) & 0xFF);
+        VirtualProtect(addr, 5, old_prot, &dummy);
+        FlushInstructionCache(GetCurrentProcess(), addr, 5);
+    }
+}
+
+/*
  * [MV1] player_move_or_charge (0x0044465B) @ 0x00444B9E:
  * The clear-flags loop at 0x00444B27..0x00444B55 clobbers [ebp-0x14] (target_hex)
  * with loop counter i, exiting with [ebp-0x14] == map_tiles (0x005CF91C).
@@ -1547,6 +1603,24 @@ static void apply_dw1_combat_fixes(const char *ini_path) {
             0x0F, 0x8E, 0x79, 0x00, 0x00, 0x00
         };
         cf_install_jmp(0x004BEBC5u, mp13_exp, sizeof(mp13_exp), (uintptr_t)&cf_mp13_eof_close_hook);
+    }
+
+    /*
+     * [LV1] Fix 100-byte stack buffer overflow in check_unit_level_up (0x00423391..0x004236C7):
+     * Long unit names gaining 2+ levels (e.g. killing an enemy hero/mage) overflowed [ebp-0x68]
+     * via strcat, smashing EBP/EIP ("hwei"/"te\0\0" from "Reichweite") -> crash -> Defeat!
+     */
+    {
+        cf_patch_call5(0x00423391u, 0x004CB240u, (uintptr_t)&cf_lv1_sprintf);
+        cf_patch_call5(0x004233E0u, 0x004CB240u, (uintptr_t)&cf_lv1_sprintf);
+        static const uintptr_t lv1_strcat_sites[8] = {
+            0x00423433u, 0x00423463u, 0x00423493u, 0x004234E2u,
+            0x00423585u, 0x004235FFu, 0x00423662u, 0x00423688u
+        };
+        for (int i = 0; i < 8; ++i) {
+            cf_patch_call5(lv1_strcat_sites[i], 0x004CB340u, (uintptr_t)&cf_lv1_strcat);
+        }
+        cf_patch_call5(0x004236C7u, 0x004B0EBAu, (uintptr_t)&cf_lv1_show_msg);
     }
 
     /*
